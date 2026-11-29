@@ -6,6 +6,7 @@ import { PosSidebar } from '../../components/layout/pos-sidebar';
 import { Header } from '../../components/layout/header';
 import { BottomNavBar } from '../../components/layout/bottom-nav-bar';
 import { AutoUpdateWatcher } from '../../components/layout/auto-update-watcher';
+import { TrainingModeBanner } from '../../components/layout/training-mode-banner';
 import { TenantBranchProvider, useTenantBranch } from '../../context/tenant-branch-context';
 
 function DashboardShell({ children }: { children: React.ReactNode }) {
@@ -122,6 +123,9 @@ function DashboardShell({ children }: { children: React.ReactNode }) {
 
         {/* Main Content Viewport */}
         <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden bg-white">
+          {/* Persistent Training / Practice Mode Banner */}
+          <TrainingModeBanner />
+
           {/* Executive Header: Render exclusively on non-POS pages; POS page has its own dedicated top bar */}
           {!isPosPage && <Header />}
 

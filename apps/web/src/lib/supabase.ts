@@ -1,4 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
+import { trainingSandboxFetch } from './training-sandbox';
 
 const supabaseUrl =
   process.env.NEXT_PUBLIC_SUPABASE_URL ||
@@ -12,6 +13,9 @@ export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
   auth: {
     persistSession: true,
     autoRefreshToken: true,
+  },
+  global: {
+    fetch: trainingSandboxFetch,
   },
 });
 

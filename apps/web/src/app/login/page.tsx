@@ -19,9 +19,17 @@ import {
   ArrowLeft,
   Loader2,
   RefreshCw,
+  GraduationCap,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { branchAccessApi, type BranchAccessRequestDto } from '@/lib/api-client';
+import {
+  startTrainingSession,
+  TRAINING_MODE_KEY,
+  TRAINING_ROLE_KEY,
+  TRAINING_CASHIER_USER_ID,
+  DEEGAYU_TENANT_ID,
+} from '@/lib/training-sandbox';
 
 const ALL_BRANCH_IDS = [
   '85d48a94-b6a3-4b9f-a746-0ac2ff61355c',
@@ -109,6 +117,7 @@ export default function LoginPage() {
 
   const [failedAttempts, setFailedAttempts] = useState(0);
   const [lockoutTimer, setLockoutTimer] = useState(0);
+  const [trainingBranchId, setTrainingBranchId] = useState<string>('fa68e4a0-a515-44c8-a082-5b5590366658');
 
   useEffect(() => {
     if (lockoutTimer <= 0) return;
@@ -600,6 +609,38 @@ export default function LoginPage() {
           throw new Error('Please enter both email and password.');
         }
 
+        // Dedicated Training Sandbox Accounts (Zero Live DB Impact)
+        if (cleanEmail === 'admin.demo@deegayu.lk' && cleanPassword === 'Demo@1234') {
+          startTrainingSession('OWNER');
+          router.push('/dashboard/');
+          return;
+        }
+        if (cleanEmail === 'cashier.demo@deegayu.lk' && cleanPassword === 'Demo@1234') {
+          if (typeof window !== 'undefined') {
+            localStorage.setItem(TRAINING_MODE_KEY, 'true');
+            localStorage.setItem(TRAINING_ROLE_KEY, 'CASHIER');
+          }
+          evaluateLoginAndRoute(
+            {
+              id: TRAINING_CASHIER_USER_ID,
+              email: 'cashier.demo@deegayu.lk',
+              full_name: 'Training Cashier',
+              role: 'STAFF',
+              assigned_branches: ['fa68e4a0-a515-44c8-a082-5b5590366658'],
+              grn_branches: ['fa68e4a0-a515-44c8-a082-5b5590366658'],
+              tenant_id: DEEGAYU_TENANT_ID,
+            },
+            'cashier.demo@deegayu.lk'
+          );
+          return;
+        }
+
+        // Clear any leftover Training Mode flag on live login
+        if (typeof window !== 'undefined') {
+          localStorage.removeItem(TRAINING_MODE_KEY);
+          localStorage.removeItem(TRAINING_ROLE_KEY);
+        }
+
         let authUserRecord: any = null;
 
         // 1. Primary: Authenticate with Auth GoTrue
@@ -676,6 +717,10 @@ export default function LoginPage() {
         }
 
         // Call secure PostgreSQL RPC verify_staff_pin (SECURITY DEFINER in DB)
+        if (typeof window !== 'undefined') {
+          localStorage.removeItem(TRAINING_MODE_KEY);
+          localStorage.removeItem(TRAINING_ROLE_KEY);
+        }
         const { data: rpcUsers, error: rpcErr } = await supabase.rpc('verify_staff_pin', {
           p_pin: cleanPin,
         });
@@ -1257,6 +1302,73 @@ export default function LoginPage() {
                 )}
               </button>
             </form>
+
+            {/* Training & Practice Sandbox (Zero Live DB Impact) */}
+            <div className="mt-6 pt-5 border-t border-slate-200/80">
+              <div className="p-3.5 rounded-2xl bg-gradient-to-br from-amber-50/90 via-amber-50/40 to-violet-50/70 border border-amber-200/80 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="p-1.5 rounded-lg bg-amber-100 text-amber-700">
+                      <GraduationCap className="w-4 h-4" />
+                    </span>
+                    <div>
+                      <h3 className="text-xs font-extrabold text-slate-900">
+                        Training &amp; Practice Sandbox
+                      </h3>
+                      <p className="text-[10px] font-semibold text-amber-800">
+                        Zero Live DB Impact • Local Browser Simulation
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Branch selector for Practice as Cashier */}
+                <div className="grid grid-cols-3 gap-1.5">
+                  {OPERATING_BRANCHES.map((b) => {
+                    const isSelected = trainingBranchId === b.id;
+                    return (
+                      <button
+                        key={b.id}
+                        type="button"
+                        onClick={() => setTrainingBranchId(b.id)}
+                        className={`py-1.5 px-2 rounded-lg text-[11px] font-bold border transition-all cursor-pointer ${
+                          isSelected
+                            ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs'
+                            : 'bg-white text-slate-600 border-slate-200 hover:border-indigo-300'
+                        }`}
+                      >
+                        {b.name}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      startTrainingSession('OWNER');
+                      router.push('/dashboard/');
+                    }}
+                    className="py-2 px-3 rounded-xl bg-violet-600 hover:bg-violet-700 text-white font-bold text-[11px] shadow-xs transition-all cursor-pointer flex items-center justify-center gap-1.5"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    <span>Practice as Admin (Owner)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      startTrainingSession('CASHIER', trainingBranchId);
+                      router.push('/dashboard/pos/');
+                    }}
+                    className="py-2 px-3 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-[11px] shadow-xs transition-all cursor-pointer flex items-center justify-center gap-1.5"
+                  >
+                    <Store className="w-3.5 h-3.5" />
+                    <span>Practice as Cashier</span>
+                  </button>
+                </div>
+              </div>
+            </div>
           </div>
 
           {/* Clean Corporate Footer Notice */}
