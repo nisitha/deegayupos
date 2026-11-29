@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { X, PackagePlus, AlertCircle, Loader2, CheckCircle2 } from 'lucide-react';
 import { CashierShiftDto, shiftsApi, sortSpecialStockItems } from '../../lib/api-client';
 import { supabase } from '../../lib/supabase';
@@ -21,6 +21,8 @@ interface ModakaStockInModalProps {
   branchId?: string | null;
   cashierId?: string | null;
   cashierName?: string | null;
+  isSavingSpecialStockIn?: boolean;
+  onSavingChange?: (isSaving: boolean) => void;
   onSuccess: () => void;
 }
 
@@ -31,14 +33,24 @@ export function ModakaStockInModal({
   branchId,
   cashierId,
   cashierName,
+  isSavingSpecialStockIn: externalIsSaving,
+  onSavingChange,
   onSuccess,
 }: ModakaStockInModalProps) {
   const [items, setItems] = useState<ModakaItemRow[]>([]);
   const [inQuantities, setInQuantities] = useState<Record<string, string>>({});
   const [isLoading, setIsLoading] = useState(false);
-  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [internalIsSaving, setInternalIsSaving] = useState(false);
+  const isSavingSpecialStockInRef = useRef(false);
+  const isSavingSpecialStockIn = externalIsSaving ?? internalIsSaving;
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [resolvedShiftId, setResolvedShiftId] = useState<string | null>(null);
+
+  const setSavingState = useCallback((saving: boolean) => {
+    isSavingSpecialStockInRef.current = saving;
+    setInternalIsSaving(saving);
+    onSavingChange?.(saving);
+  }, [onSavingChange]);
 
   // Load items on modal open
   const loadModalData = useCallback(async () => {
@@ -160,8 +172,10 @@ export function ModakaStockInModal({
   useEffect(() => {
     if (isOpen) {
       loadModalData();
+    } else {
+      setSavingState(false);
     }
-  }, [isOpen, loadModalData]);
+  }, [isOpen, loadModalData, setSavingState]);
 
   // NEVER silently return null if !activeShift — only return null if !isOpen
   if (!isOpen) return null;
@@ -178,12 +192,20 @@ export function ModakaStockInModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+
+    // STRICT SYNCHRONOUS SUBMISSION GUARD:
+    // Block immediate re-entry before React state re-renders
+    if (isSavingSpecialStockInRef.current || isSavingSpecialStockIn || internalIsSaving) {
+      return;
+    }
+
     if (totalInQty <= 0) {
       setErrorMessage('Please enter at least one quantity to add to incoming stock.');
       return;
     }
 
-    setIsSubmitting(true);
+    // Instantly lock ref & state
+    setSavingState(true);
     setErrorMessage(null);
 
     try {
@@ -209,7 +231,7 @@ export function ModakaStockInModal({
 
       if (!targetShiftId) {
         setErrorMessage('Cannot save: Active branch or shift session not found. Please re-select branch.');
-        setIsSubmitting(false);
+        setSavingState(false);
         return;
       }
 
@@ -221,16 +243,16 @@ export function ModakaStockInModal({
         .filter((u) => u.inQty > 0);
 
       const res = await shiftsApi.recordModakaStockIn(targetShiftId, updates);
-      setIsSubmitting(false);
 
       if (res.success) {
         onSuccess();
         onClose();
       } else {
+        setSavingState(false);
         setErrorMessage(res.error?.message || 'Failed to record incoming special stock.');
       }
     } catch (err: any) {
-      setIsSubmitting(false);
+      setSavingState(false);
       setErrorMessage(err.message || 'An unexpected error occurred while saving.');
     }
   };
@@ -364,17 +386,17 @@ export function ModakaStockInModal({
             <button
               type="button"
               onClick={onClose}
-              disabled={isSubmitting}
-              className="min-h-[44px] px-4 py-2.5 rounded-xl border border-slate-200 text-xs sm:text-sm font-bold text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer"
+              disabled={isSavingSpecialStockIn}
+              className="min-h-[44px] px-4 py-2.5 rounded-xl border border-slate-200 text-xs sm:text-sm font-bold text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer disabled:opacity-50"
             >
               Cancel
             </button>
             <button
               type="submit"
-              disabled={isSubmitting || totalInQty <= 0}
+              disabled={isSavingSpecialStockIn || totalInQty <= 0}
               className="min-h-[44px] px-5 sm:px-6 py-2.5 rounded-xl bg-gradient-to-r from-rose-500 to-pink-600 hover:from-rose-600 hover:to-pink-700 text-white text-xs sm:text-sm font-bold shadow-md shadow-rose-500/25 flex items-center justify-center gap-2 active:scale-95 transition-all cursor-pointer disabled:opacity-50"
             >
-              {isSubmitting ? (
+              {isSavingSpecialStockIn ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
                   <span>Saving...</span>

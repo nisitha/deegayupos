@@ -382,6 +382,8 @@ function ConfidencyPosPageContent() {
   const [showReceiptModal, setShowReceiptModal] = useState(false);
   const [isEndShiftModalOpen, setIsEndShiftModalOpen] = useState(false);
   const [isModakaStockInModalOpen, setIsModakaStockInModalOpen] = useState(false);
+  const [isSavingSpecialStockIn, setIsSavingSpecialStockIn] = useState(false);
+  const isSavingSpecialStockInRef = useRef(false);
   const [isSpecialBulkModalOpen, setIsSpecialBulkModalOpen] = useState(false);
   const [activeShift, setActiveShift] = useState<CashierShiftDto | null>(null);
   const [isLoadingShift, setIsLoadingShift] = useState<boolean>(true);
@@ -3504,12 +3506,22 @@ function ConfidencyPosPageContent() {
       {/* Modaka Stock In (B) Modal */}
       <ModakaStockInModal
         isOpen={isModakaStockInModalOpen}
-        onClose={() => setIsModakaStockInModalOpen(false)}
+        onClose={() => {
+          if (isSavingSpecialStockIn || isSavingSpecialStockInRef.current) return;
+          setIsModakaStockInModalOpen(false);
+        }}
         activeShift={activeShift}
         branchId={selectedBranchId}
         cashierId={cashierId}
         cashierName={cashierName}
+        isSavingSpecialStockIn={isSavingSpecialStockIn}
+        onSavingChange={(saving) => {
+          isSavingSpecialStockInRef.current = saving;
+          setIsSavingSpecialStockIn(saving);
+        }}
         onSuccess={() => {
+          isSavingSpecialStockInRef.current = false;
+          setIsSavingSpecialStockIn(false);
           refreshActiveShift();
           setScanFeedback('Special incoming stock (B) updated.');
           setTimeout(() => setScanFeedback(null), 3000);

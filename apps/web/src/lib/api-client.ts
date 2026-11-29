@@ -3757,6 +3757,8 @@ export interface LiveShiftPosSalesData {
   posBulkSpecialUnitsMap?: Record<string, { packs: number; units: number; amount: number }>;
 }
 
+const modakaStockInInFlightShifts = new Set<string>();
+
 export const shiftsApi = {
   getModakaConfigs: async (): Promise<ApiResponse<ModakaItemConfigDto[]>> => {
     try {
@@ -5020,6 +5022,20 @@ export const shiftsApi = {
     entries: { productId: string; inQty: number }[],
     opts?: { isOwner?: boolean; user?: any }
   ): Promise<ApiResponse<boolean>> => {
+    // In-flight concurrency lock to prevent duplicate submission
+    if (modakaStockInInFlightShifts.has(shiftId)) {
+      return {
+        success: false,
+        data: false,
+        error: {
+          code: 'IN_FLIGHT',
+          message: 'A Special Stock In operation is already processing for this shift. Please wait.',
+          statusCode: 409,
+        },
+      };
+    }
+    modakaStockInInFlightShifts.add(shiftId);
+
     try {
       // SECURITY LOCK: If shift is already closed, reject modifications unless caller is Owner
       const { data: targetShift } = await supabase
@@ -5083,6 +5099,8 @@ export const shiftsApi = {
       return { success: true, data: true };
     } catch (err: any) {
       return { success: false, data: false, error: { code: 'UPDATE_ERROR', message: err.message, statusCode: 500 } };
+    } finally {
+      modakaStockInInFlightShifts.delete(shiftId);
     }
   },
 
