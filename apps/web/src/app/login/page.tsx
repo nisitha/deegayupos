@@ -253,8 +253,8 @@ export default function LoginPage() {
     const lowerName = name.toLowerCase();
 
     if (lowerEmail.includes('tharindu') || lowerName.includes('tharindu')) {
-      assignedBranchIds = ['00f4cdcb-7d1c-4026-b57a-6e66c33b0c54'];
-      grnBranchIds = ['00f4cdcb-7d1c-4026-b57a-6e66c33b0c54'];
+      assignedBranchIds = ['fa68e4a0-a515-44c8-a082-5b5590366658'];
+      grnBranchIds = ['fa68e4a0-a515-44c8-a082-5b5590366658'];
     } else if (lowerEmail.includes('shashini') || lowerName.includes('shashini')) {
       assignedBranchIds = ['00f4cdcb-7d1c-4026-b57a-6e66c33b0c54'];
       grnBranchIds = ['00f4cdcb-7d1c-4026-b57a-6e66c33b0c54'];
@@ -405,8 +405,8 @@ export default function LoginPage() {
     const lowerName = name.toLowerCase();
 
     if (lowerEmail.includes('tharindu') || lowerName.includes('tharindu')) {
-      assignedBranchIds = ['00f4cdcb-7d1c-4026-b57a-6e66c33b0c54'];
-      grnBranchIds = ['00f4cdcb-7d1c-4026-b57a-6e66c33b0c54'];
+      assignedBranchIds = ['fa68e4a0-a515-44c8-a082-5b5590366658'];
+      grnBranchIds = ['fa68e4a0-a515-44c8-a082-5b5590366658'];
     } else if (lowerEmail.includes('shashini') || lowerName.includes('shashini')) {
       assignedBranchIds = ['00f4cdcb-7d1c-4026-b57a-6e66c33b0c54'];
       grnBranchIds = ['00f4cdcb-7d1c-4026-b57a-6e66c33b0c54'];

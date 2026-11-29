@@ -15,7 +15,7 @@ export default function LiveMonitorPage() {
 
   const activeBranches = [
     { name: 'Alawwa Dispensary', terminal: 'REG-AL-01', cashier: 'Shashini', status: 'ONLINE', ping: '11ms' },
-    { name: 'Dambadeniya Dispensary', terminal: 'REG-DB-01', cashier: 'Anusha', status: 'ONLINE', ping: '14ms' },
+    { name: 'Dambadeniya Dispensary', terminal: 'REG-DB-01', cashier: 'Anusha / Tharindu', status: 'ONLINE', ping: '14ms' },
     { name: 'Giriulla Dispensary', terminal: 'REG-GR-01', cashier: 'Kumari', status: 'ONLINE', ping: '9ms' },
   ];
 
