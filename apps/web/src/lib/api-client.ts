@@ -3917,7 +3917,11 @@ export const shiftsApi = {
           const sDate = String(s.shift_date || '').slice(0, 10);
           if (!sDate) return false;
           if (sDate < todayColombo) return true;
-          if (sDate === todayColombo && isPast10Pm) return true;
+          if (sDate === todayColombo && isPast10Pm) {
+            const cutoffMs = new Date(`${sDate}T22:00:00+05:30`).getTime();
+            const startedMs = s.started_at ? new Date(s.started_at).getTime() : 0;
+            return startedMs < cutoffMs;
+          }
           return false;
         });
 
