@@ -63,13 +63,20 @@ export const DEFAULT_OWNER_ID = '96b2747b-9d22-4266-94ce-b035fadef498';
 
 /**
  * Normalizes spelling variants across product names and search queries.
- * Normalizes common catalog variants such as "bandage" <-> "bandege".
+ * Handles transliteration variants such as "Siddhayurveda" <-> "Siddayurweda",
+ * "Siddhaoshada" <-> "Siddaoshada", and "bandage" <-> "bandege".
  */
 export function normalizeCatalogSearch(term: string): string {
   return (term || '')
     .toLowerCase()
     .trim()
-    .replace(/band[ae]ge/gi, 'bandage');
+    .replace(/band[ae]ge/gi, 'bandage')
+    .replace(/siddh/gi, 'sidd')
+    .replace(/ayurve?da/gi, 'ayurweda')
+    .replace(/veda/gi, 'weda')
+    .replace(/sidda\s+ayurweda/gi, 'siddayurweda')
+    .replace(/sidda\s+oshada/gi, 'siddaoshada')
+    .replace(/\s+/g, ' ');
 }
 
 export function matchesCatalogSearch(text: string, query: string): boolean {
@@ -164,6 +171,8 @@ export interface CrossBranchProductItem {
   name: string;
   sku: string;
   barcode: string;
+  categoryName?: string;
+  brandName?: string;
   retailPrice: number;
   costPrice: number;
   isSpecialStock: boolean;
@@ -222,13 +231,16 @@ export const transfersApi = {
     try {
       const q = (query || '').trim().toLowerCase();
 
-      // 1. Fetch active products, modaka configs, active shifts, and stock levels concurrently
-      const [prodRes, modakaRes, stockRes, shiftsRes] = await Promise.all([
+      // 1. Fetch active products, categories, brands, modaka configs, active shifts, and stock levels concurrently
+      const [prodRes, catRes, brandRes, modakaRes, stockRes, shiftsRes] = await Promise.all([
         supabase
           .from('products')
-          .select('id, name, sku, barcode, retail_price, cost_price, is_active')
+          .select('id, name, sku, barcode, retail_price, cost_price, is_active, category_id, brand_id')
           .eq('is_active', true)
-          .limit(3000),
+          .order('name', { ascending: true })
+          .limit(10000),
+        supabase.from('categories').select('id, name').limit(1000),
+        supabase.from('brands').select('id, name').limit(1000),
         supabase
           .from('modaka_item_configs')
           .select('id, product_id, custom_rate, is_active, products(id, name, sku)')
@@ -244,6 +256,16 @@ export const transfersApi = {
           .eq('status', 'open')
           .order('started_at', { ascending: false }),
       ]);
+
+      const categoryMap = new Map<string, string>();
+      (catRes.data || []).forEach((c: any) => {
+        if (c.id && c.name) categoryMap.set(c.id, c.name);
+      });
+
+      const brandMap = new Map<string, string>();
+      (brandRes.data || []).forEach((b: any) => {
+        if (b.id && b.name) brandMap.set(b.id, b.name);
+      });
 
       const specialProductIds = new Set<string>();
       const specialRateMap = new Map<string, number>();
@@ -287,23 +309,33 @@ export const transfersApi = {
 
       const allProducts = (prodRes.data || []).filter((p: any) => {
         if (!normQ) return true;
+        const catName = p.category_id ? categoryMap.get(p.category_id) || '' : '';
+        const brName = p.brand_id ? brandMap.get(p.brand_id) || '' : '';
         const normName = normalizeCatalogSearch(p.name || '');
         const normSku = normalizeCatalogSearch(p.sku || '');
         const normBarcode = (p.barcode || '').toLowerCase().trim();
+        const normCat = normalizeCatalogSearch(catName);
+        const normBrand = normalizeCatalogSearch(brName);
 
-        if (normName.includes(normQ) || normSku.includes(normQ) || normBarcode.includes(normQ)) {
+        if (
+          normName.includes(normQ) ||
+          normSku.includes(normQ) ||
+          normBarcode.includes(normQ) ||
+          normCat.includes(normQ) ||
+          normBrand.includes(normQ)
+        ) {
           return true;
         }
 
         if (qTokens.length > 1) {
-          const combined = `${normName} ${normSku} ${normBarcode}`;
+          const combined = `${normName} ${normSku} ${normBarcode} ${normCat} ${normBrand}`;
           return qTokens.every((token) => combined.includes(token));
         }
 
         return false;
       });
 
-      return allProducts.map((p: any) => {
+      const mapped: CrossBranchProductItem[] = allProducts.map((p: any) => {
         const isSpecial =
           specialProductIds.has(p.id) ||
           SPECIAL_MODAKA_SKUS.has(p.sku) ||
@@ -331,6 +363,8 @@ export const transfersApi = {
           name: p.name || 'Ayurvedic Medicine',
           sku: p.sku || '',
           barcode: p.barcode || '',
+          categoryName: p.category_id ? categoryMap.get(p.category_id) : undefined,
+          brandName: p.brand_id ? brandMap.get(p.brand_id) : undefined,
           retailPrice: Number(p.retail_price || 0),
           costPrice: Number(p.cost_price || 0),
           isSpecialStock: isSpecial,
@@ -342,6 +376,24 @@ export const transfersApi = {
           },
         };
       });
+
+      // Sort with stocked items first (descending total stock), then alphabetically
+      mapped.sort((a, b) => {
+        const totalA =
+          (a.availability['00f4cdcb-7d1c-4026-b57a-6e66c33b0c54'] || 0) +
+          (a.availability['fa68e4a0-a515-44c8-a082-5b5590366658'] || 0) +
+          (a.availability['197693d6-4247-48df-b614-6fcde9e34f7d'] || 0);
+        const totalB =
+          (b.availability['00f4cdcb-7d1c-4026-b57a-6e66c33b0c54'] || 0) +
+          (b.availability['fa68e4a0-a515-44c8-a082-5b5590366658'] || 0) +
+          (b.availability['197693d6-4247-48df-b614-6fcde9e34f7d'] || 0);
+        if (totalA > 0 && totalB === 0) return -1;
+        if (totalA === 0 && totalB > 0) return 1;
+        if (totalB !== totalA) return totalB - totalA;
+        return a.name.localeCompare(b.name);
+      });
+
+      return mapped;
     } catch (err: any) {
       console.error('[transfersApi] searchCrossBranchInventory fatal:', err);
       return [];
@@ -358,7 +410,8 @@ export const transfersApi = {
           .from('products')
           .select('id, name, sku, barcode, retail_price, cost_price, is_active')
           .eq('is_active', true)
-          .limit(3000),
+          .order('name', { ascending: true })
+          .limit(10000),
         supabase
           .from('stock_levels')
           .select('product_id, quantity_on_hand')
@@ -417,7 +470,7 @@ export const transfersApi = {
         supabase
           .from('products')
           .select('id, name, sku, barcode, retail_price')
-          .limit(3000),
+          .limit(10000),
       ]);
 
       if (transfersRes.error) {

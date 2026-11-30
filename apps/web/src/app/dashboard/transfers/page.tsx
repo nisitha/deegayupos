@@ -1052,9 +1052,9 @@ export default function StockTransfersPage() {
                 </div>
 
                 {/* 3-Branch Availability Results Matrix */}
-                {crossBranchResults.length > 0 && (
-                  <div className="max-h-64 overflow-y-auto rounded-2xl border border-slate-200 bg-white divide-y divide-slate-100 shadow-xs">
-                    {crossBranchResults.slice(0, 15).map((item) => {
+                {crossBranchResults.length > 0 ? (
+                  <div className="max-h-72 overflow-y-auto rounded-2xl border border-slate-200 bg-white divide-y divide-slate-100 shadow-xs">
+                    {crossBranchResults.slice(0, 100).map((item) => {
                       const alawwaStock = item.availability['00f4cdcb-7d1c-4026-b57a-6e66c33b0c54'] || 0;
                       const damStock = item.availability['fa68e4a0-a515-44c8-a082-5b5590366658'] || 0;
                       const girStock = item.availability['197693d6-4247-48df-b614-6fcde9e34f7d'] || 0;
@@ -1062,7 +1062,7 @@ export default function StockTransfersPage() {
                       return (
                         <div key={item.id} className="p-3.5 flex flex-col md:flex-row md:items-center justify-between gap-3 hover:bg-slate-50 transition-colors">
                           <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-2">
+                            <div className="flex items-center gap-2 flex-wrap">
                               <span className="font-bold text-slate-900 text-xs sm:text-sm truncate">
                                 {item.name}
                               </span>
@@ -1072,9 +1072,16 @@ export default function StockTransfersPage() {
                                 </span>
                               )}
                             </div>
-                            <span className="font-mono text-[11px] text-slate-400 block mt-0.5">
-                              SKU: {item.sku || 'N/A'} • LKR {item.retailPrice.toLocaleString()}
-                            </span>
+                            <div className="flex items-center gap-2 flex-wrap mt-0.5">
+                              <span className="font-mono text-[11px] text-slate-400">
+                                SKU: {item.sku || 'N/A'} • LKR {item.retailPrice.toLocaleString()}
+                              </span>
+                              {(item.brandName || item.categoryName) && (
+                                <span className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-slate-100 text-slate-600 border border-slate-200">
+                                  {item.brandName || item.categoryName}
+                                </span>
+                              )}
+                            </div>
                           </div>
 
                           {/* 3-Branch Matrix Badges */}
@@ -1132,6 +1139,13 @@ export default function StockTransfersPage() {
                       );
                     })}
                   </div>
+                ) : (
+                  crossSearchQuery.trim().length >= 2 &&
+                  !isSearchingCrossBranch && (
+                    <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50 text-center text-xs text-slate-500">
+                      {`No matching catalog items found for '${crossSearchQuery.trim()}'. Try searching by product name, brand (e.g., Siddayurweda), or SKU.`}
+                    </div>
+                  )
                 )}
               </div>
 
