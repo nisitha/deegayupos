@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   Banknote,
   CreditCard,
@@ -63,6 +63,7 @@ interface CatalogProductItem {
   id: string;
   name: string;
   sku: string;
+  barcode?: string | null;
   costPrice: number;
   retailPrice: number;
 }
@@ -171,15 +172,22 @@ export default function PurchasesPage() {
   const [isQuickProductOpen, setIsQuickProductOpen] = useState<boolean>(false);
   const [quickProdName, setQuickProdName] = useState<string>('');
   const [quickProdSku, setQuickProdSku] = useState<string>('');
+  const [quickProdBarcode, setQuickProdBarcode] = useState<string>('');
   const [quickProdCategoryId, setQuickProdCategoryId] = useState<string>('');
   const [quickProdCost, setQuickProdCost] = useState<number>(0);
   const [quickProdRetail, setQuickProdRetail] = useState<number>(0);
   const [quickProdUnit, setQuickProdUnit] = useState<string>('pcs');
   const [isSavingProduct, setIsSavingProduct] = useState<boolean>(false);
+  const [lastAddedProductId, setLastAddedProductId] = useState<string | null>(null);
+  const productSearchInputRef = useRef<HTMLInputElement | null>(null);
 
-  const openQuickAddProduct = useCallback((presetName = '') => {
+  const openQuickAddProduct = useCallback((presetTerm = '') => {
     const defaultSku = `SKU-${Date.now().toString().slice(-6)}`;
-    setQuickProdName(presetName || productSearchTerm || '');
+    const cleanTerm = (presetTerm || productSearchTerm || '').replace(/[\r\n]+/g, '').trim();
+    const isNumericBarcode = /^\d{4,}$/.test(cleanTerm);
+
+    setQuickProdName(isNumericBarcode ? '' : cleanTerm);
+    setQuickProdBarcode(isNumericBarcode ? cleanTerm : '');
     setQuickProdSku(defaultSku);
     setQuickProdCategoryId(categories[0]?.id || '');
     setQuickProdCost(0);
@@ -332,29 +340,31 @@ export default function PurchasesPage() {
         setPos(mappedPos);
       }
 
-      // 5. Load 3,120 Catalog Products for autocomplete (IndexedDB with Supabase fallback)
+      // 5. Load full Catalog Products for autocomplete & barcode scanning (live DB + IndexedDB fallback)
       try {
         const cached = await getCachedCatalogData<CatalogProductItem>('deegayu');
         if (cached && cached.products && cached.products.length > 50) {
           setCatalogProducts(cached.products);
-        } else {
-          // Direct fallback query from Supabase products
-          const { data: prods } = await supabase
-            .from('products')
-            .select('id, name, sku, cost_price, retail_price')
-            .eq('is_active', true)
-            .limit(3500);
-          if (prods && prods.length > 0) {
-            setCatalogProducts(
-              prods.map((p: any) => ({
-                id: p.id,
-                name: p.name,
-                sku: p.sku || '',
-                costPrice: Number(p.cost_price || 0),
-                retailPrice: Number(p.retail_price || 0),
-              }))
-            );
-          }
+        }
+
+        // Always fetch fresh full catalog (up to 10,000 items) including barcodes
+        const { data: prods } = await supabase
+          .from('products')
+          .select('id, name, sku, barcode, cost_price, retail_price')
+          .eq('is_active', true)
+          .order('name', { ascending: true })
+          .limit(10000);
+        if (prods && prods.length > 0) {
+          setCatalogProducts(
+            prods.map((p: any) => ({
+              id: p.id,
+              name: p.name,
+              sku: p.sku || '',
+              barcode: p.barcode || null,
+              costPrice: Number(p.cost_price || 0),
+              retailPrice: Number(p.retail_price || 0),
+            }))
+          );
         }
       } catch (catErr) {
         console.warn('Catalog load note in purchases:', catErr);
@@ -457,34 +467,76 @@ export default function PurchasesPage() {
     }
   };
 
-  // Product Autocomplete Filter
+  // Product Autocomplete Filter (Name, SKU & Barcode with scanner normalization)
   const filteredCatalogProducts = useMemo(() => {
-    if (!productSearchTerm.trim()) return [];
-    const term = productSearchTerm.toLowerCase();
-    return catalogProducts
-      .filter((p) => p.name.toLowerCase().includes(term) || p.sku.toLowerCase().includes(term))
-      .slice(0, 8);
+    const term = productSearchTerm.replace(/[\r\n]+/g, '').trim().toLowerCase();
+    if (!term) return [];
+    const matches = catalogProducts.filter((p) => {
+      const name = (p.name || '').toLowerCase();
+      const sku = (p.sku || '').toLowerCase();
+      const barcode = (p.barcode || '').trim().toLowerCase();
+      return name.includes(term) || sku.includes(term) || barcode.includes(term);
+    });
+    // Prioritize exact barcode or SKU matches at the top
+    matches.sort((a, b) => {
+      const aExact =
+        (a.barcode || '').trim().toLowerCase() === term ||
+        (a.sku || '').trim().toLowerCase() === term;
+      const bExact =
+        (b.barcode || '').trim().toLowerCase() === term ||
+        (b.sku || '').trim().toLowerCase() === term;
+      if (aExact && !bExact) return -1;
+      if (!aExact && bExact) return 1;
+      return 0;
+    });
+    return matches.slice(0, 25);
   }, [catalogProducts, productSearchTerm]);
+
+  // Helper: Directly add a catalog product (or increment qty by +1 if already in GRN list)
+  const addProductToGrnList = useCallback(
+    (product: CatalogProductItem, qtyToAdd = 1) => {
+      setGrnItems((prev) => {
+        const existingIndex = prev.findIndex((item) => item.productId === product.id);
+        if (existingIndex >= 0) {
+          return prev.map((item, idx) =>
+            idx === existingIndex
+              ? { ...item, receivedQuantity: Number(item.receivedQuantity || 0) + qtyToAdd }
+              : item
+          );
+        }
+        return [
+          ...prev,
+          {
+            productId: product.id,
+            productName: product.name,
+            productSku: product.sku,
+            receivedQuantity: qtyToAdd,
+            unitCost: Number(product.costPrice || 0),
+            retailPrice: Number(product.retailPrice || 0),
+            batchNumber: newBatch,
+            expiryDate: newExpiry,
+          },
+        ];
+      });
+
+      setSelectedProduct(null);
+      setProductSearchTerm('');
+      setLastAddedProductId(product.id);
+      setFeedback({
+        type: 'success',
+        text: `Added "${product.name}" to GRN receiving list.`,
+      });
+      setTimeout(() => {
+        productSearchInputRef.current?.focus();
+      }, 20);
+    },
+    [newBatch, newExpiry]
+  );
 
   // Add line item to GRN Wizard
   const handleAddGrnLine = () => {
     if (!selectedProduct) return;
-    setGrnItems((prev) => [
-      ...prev,
-      {
-        productId: selectedProduct.id,
-        productName: selectedProduct.name,
-        productSku: selectedProduct.sku,
-        receivedQuantity: Number(newQty),
-        unitCost: Number(newCost || selectedProduct.costPrice || 250),
-        retailPrice: Number(newRetail || selectedProduct.retailPrice || 0),
-        batchNumber: newBatch,
-        expiryDate: newExpiry,
-      },
-    ]);
-
-    setSelectedProduct(null);
-    setProductSearchTerm('');
+    addProductToGrnList(selectedProduct, Number(newQty) || 1);
     setNewQty(10);
     setNewCost(0);
     setNewRetail(0);
@@ -551,6 +603,7 @@ export default function PurchasesPage() {
       setIsSavingProduct(true);
       const newProdId = crypto.randomUUID();
       const trimmedName = quickProdName.trim();
+      const trimmedBarcode = quickProdBarcode.replace(/[\r\n]+/g, '').trim();
       const sku = quickProdSku.trim() || `SKU-${Date.now().toString().slice(-6)}`;
       const slug =
         trimmedName
@@ -567,10 +620,10 @@ export default function PurchasesPage() {
         name: trimmedName,
         slug,
         sku,
+        barcode: trimmedBarcode || null,
         cost_price: costPrice,
         retail_price: retailPrice,
         category_id: quickProdCategoryId || null,
-        unit_of_measure: quickProdUnit.trim() || 'pcs',
         is_active: true,
         is_track_stock: true,
         alert_quantity: 5,
@@ -601,6 +654,7 @@ export default function PurchasesPage() {
         id: newProdId,
         name: trimmedName,
         sku,
+        barcode: trimmedBarcode || null,
         costPrice,
         retailPrice,
       };
@@ -608,20 +662,17 @@ export default function PurchasesPage() {
       setCatalogProducts((prev) => [newCatalogItem, ...prev]);
       setBranchStockMap((prev) => ({ ...prev, [newProdId]: 0 }));
 
-      // 4. Automatically select the newly created product in GRN item editor
-      setSelectedProduct(newCatalogItem);
-      setNewCost(costPrice);
-      setNewRetail(retailPrice);
-      setNewQty(10);
-      setProductSearchTerm('');
+      // 4. Automatically add the newly created product to the active GRN Receiving Items list
+      addProductToGrnList(newCatalogItem, 1);
 
       // 5. Close sub-modal and feedback
       setIsQuickProductOpen(false);
       setQuickProdName('');
       setQuickProdSku('');
+      setQuickProdBarcode('');
       setFeedback({
         type: 'success',
-        text: `Product "${trimmedName}" created and selected for receiving! Initialized with 0 stock across all branches.`,
+        text: `Product "${trimmedName}" created and added to GRN Receiving Items! Initialized with 0 stock across all 3 branches.`,
       });
     } catch (err: unknown) {
       alert(err instanceof Error ? err.message : 'Failed to add product');
@@ -1762,12 +1813,31 @@ export default function PurchasesPage() {
                 <div className="relative">
                   <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
+                    ref={productSearchInputRef}
                     type="text"
-                    placeholder="Type product name or SKU (e.g. Arishta, Churna, Vati, Oil)..."
+                    placeholder="Scan barcode or type product name / SKU (press Enter to auto-add)..."
                     value={selectedProduct ? selectedProduct.name : productSearchTerm}
                     onChange={(e) => {
                       setSelectedProduct(null);
                       setProductSearchTerm(e.target.value);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        const cleanQuery = productSearchTerm.replace(/[\r\n]+/g, '').trim().toLowerCase();
+                        if (!cleanQuery) return;
+                        const exactMatch = catalogProducts.find(
+                          (p) =>
+                            (p.barcode || '').trim().toLowerCase() === cleanQuery ||
+                            (p.sku || '').trim().toLowerCase() === cleanQuery
+                        );
+                        const target =
+                          exactMatch ||
+                          (filteredCatalogProducts.length === 1 ? filteredCatalogProducts[0] : null);
+                        if (target) {
+                          addProductToGrnList(target, 1);
+                        }
+                      }
                     }}
                     className="w-full pl-9 pr-3 py-2 text-xs rounded-xl bg-white border border-slate-200 text-slate-900 focus:outline-none focus:border-[#EA580C]"
                   />
@@ -1781,18 +1851,16 @@ export default function PurchasesPage() {
                           return (
                             <div
                               key={p.id}
-                              onClick={() => {
-                                setSelectedProduct(p);
-                                setNewCost(p.costPrice || 250);
-                                setNewRetail(p.retailPrice || 0);
-                                setProductSearchTerm('');
-                              }}
+                              onClick={() => addProductToGrnList(p, 1)}
                               className="p-2.5 hover:bg-purple-50/50 cursor-pointer text-xs flex justify-between items-center transition-colors"
                             >
                               <div className="min-w-0 flex-1 pr-3">
                                 <div className="font-semibold text-slate-900 truncate">{p.name}</div>
-                                <div className="text-[10px] text-slate-400 font-mono flex items-center gap-2 mt-0.5">
+                                <div className="text-[10px] text-slate-400 font-mono flex items-center flex-wrap gap-2 mt-0.5">
                                   <span>SKU: {p.sku}</span>
+                                  {p.barcode && (
+                                    <span className="text-slate-500">Barcode: {p.barcode}</span>
+                                  )}
                                   <span
                                     className={`px-1.5 py-0.5 rounded-md font-semibold text-[10px] ${
                                       stock > 5
@@ -1985,8 +2053,14 @@ export default function PurchasesPage() {
                     {grnItems.map((item, idx) => {
                       const itemStock = branchStockMap[item.productId] ?? 0;
                       const itemAfter = itemStock + Number(item.receivedQuantity || 0);
+                      const isHighlighted = lastAddedProductId === item.productId;
                       return (
-                        <div key={idx} className="p-2.5 flex items-center justify-between gap-3 bg-white">
+                        <div
+                          key={idx}
+                          className={`p-2.5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 transition-colors ${
+                            isHighlighted ? 'bg-orange-50/70' : 'bg-white'
+                          }`}
+                        >
                           <div className="min-w-0 flex-1">
                             <div className="font-semibold text-slate-900 truncate">
                               {item.productName}
@@ -2014,20 +2088,50 @@ export default function PurchasesPage() {
                             </div>
                           </div>
 
-                          {isOwner ? (
+                          {/* Editable Quantity Input */}
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span className="text-[10px] text-slate-500 font-semibold">Qty:</span>
+                            <input
+                              type="number"
+                              min="1"
+                              value={item.receivedQuantity}
+                              onChange={(e) => {
+                                const val = Math.max(1, parseInt(e.target.value, 10) || 1);
+                                setGrnItems((prev) =>
+                                  prev.map((row, rIdx) =>
+                                    rIdx === idx ? { ...row, receivedQuantity: val } : row
+                                  )
+                                );
+                              }}
+                              className="w-16 px-2 py-1 text-xs rounded-lg border border-slate-200 bg-slate-50 font-mono font-bold text-center focus:bg-white focus:outline-none focus:border-[#EA580C]"
+                            />
+                          </div>
+
+                          {isOwner && (
                             <>
-                              <div className="font-mono text-slate-600 text-xs shrink-0">
-                                {item.receivedQuantity} × {formatLkr(item.unitCost)}
+                              <div className="flex items-center gap-1 shrink-0">
+                                <span className="text-[10px] text-slate-500 font-semibold">Cost:</span>
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="0.01"
+                                  value={item.unitCost}
+                                  onChange={(e) => {
+                                    const val = Math.max(0, parseFloat(e.target.value) || 0);
+                                    setGrnItems((prev) =>
+                                      prev.map((row, rIdx) =>
+                                        rIdx === idx ? { ...row, unitCost: val } : row
+                                      )
+                                    );
+                                  }}
+                                  className="w-20 px-2 py-1 text-xs rounded-lg border border-slate-200 bg-slate-50 font-mono font-bold text-purple-700 focus:bg-white focus:outline-none focus:border-[#EA580C]"
+                                />
                               </div>
 
-                              <div className="font-mono font-bold text-slate-900 text-xs shrink-0">
+                              <div className="font-mono font-bold text-slate-900 text-xs shrink-0 min-w-[72px] text-right">
                                 {formatLkr(item.receivedQuantity * item.unitCost)}
                               </div>
                             </>
-                          ) : (
-                            <div className="font-mono font-bold text-slate-700 text-xs shrink-0">
-                              {item.receivedQuantity} Units
-                            </div>
                           )}
 
                           <button
@@ -2202,7 +2306,7 @@ export default function PurchasesPage() {
                 />
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="text-xs font-semibold text-slate-700 block mb-1">
                     SKU Code *
@@ -2213,6 +2317,19 @@ export default function PurchasesPage() {
                     placeholder="e.g. SKU-849201"
                     value={quickProdSku}
                     onChange={(e) => setQuickProdSku(e.target.value)}
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 font-mono focus:outline-none focus:border-[#EA580C]"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-xs font-semibold text-slate-700 block mb-1">
+                    Barcode (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="e.g. 4796017160191"
+                    value={quickProdBarcode}
+                    onChange={(e) => setQuickProdBarcode(e.target.value)}
                     className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 font-mono focus:outline-none focus:border-[#EA580C]"
                   />
                 </div>
