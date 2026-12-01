@@ -80,6 +80,9 @@ export function ShiftEndModal({
   const [isLoadingShift, setIsLoadingShift] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isSuccess, setIsSuccess] = useState(false);
+  const [logoutCountdown, setLogoutCountdown] = useState<number>(6);
+  const [savedShiftData, setSavedShiftData] = useState<CashierShiftDto | null>(null);
+  const [shortageToast, setShortageToast] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   // Read-only lock if the shift is closed and user is not OWNER
@@ -456,6 +459,48 @@ export function ShiftEndModal({
     return Math.round((openingFloat + declaredShiftSale + counterRetailSpecialSales) * 100) / 100;
   }, [openingFloat, declaredShiftSale, counterRetailSpecialSales]);
 
+  // 2. Expected Drawer Cash = totalCashInflow - goodsPurchasedPaid - otherExpenses
+  const expectedCash = useMemo(() => {
+    return Math.round((totalCashInflow - goodsPurchasedPaid - otherExpenses) * 100) / 100;
+  }, [totalCashInflow, goodsPurchasedPaid, otherExpenses]);
+
+  // 3. Cash Variance = Counted Drawer Cash - Expected Drawer Cash (Negative = Shortage, Positive = Excess)
+  const cashVariance = useMemo(() => {
+    return Math.round((totalDrawerCashCounted - expectedCash) * 100) / 100;
+  }, [totalDrawerCashCounted, expectedCash]);
+
+  const completeLogoutRedirect = React.useCallback(
+    (shiftData: CashierShiftDto | null) => {
+      if (shiftData) {
+        onConfirmEndShift(shiftData);
+      }
+      onClose();
+      if (typeof window !== 'undefined') {
+        localStorage.removeItem('pixelcraft_auth_token');
+        localStorage.removeItem('pixelcraft_user');
+        localStorage.removeItem('pixelcraft_active_cashier');
+        window.location.href = '/login';
+      }
+    },
+    [onConfirmEndShift, onClose]
+  );
+
+  useEffect(() => {
+    if (!isSuccess) return;
+    setLogoutCountdown(6);
+    const interval = setInterval(() => {
+      setLogoutCountdown((prev) => {
+        if (prev <= 1) {
+          clearInterval(interval);
+          completeLogoutRedirect(savedShiftData);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [isSuccess, savedShiftData, completeLogoutRedirect]);
+
   const currentShift = activeShift || localShift;
 
   const formattedShiftStartTime = useMemo(() => {
@@ -622,18 +667,15 @@ export function ShiftEndModal({
     setIsSubmitting(false);
 
     if (res.success && res.data) {
+      setSavedShiftData(res.data);
       setIsSuccess(true);
-      setTimeout(() => {
-        onConfirmEndShift(res.data);
-        onClose();
-        // Redirect to login to force clean handover
-        if (typeof window !== 'undefined') {
-          localStorage.removeItem('pixelcraft_auth_token');
-          localStorage.removeItem('pixelcraft_user');
-          localStorage.removeItem('pixelcraft_active_cashier');
-          window.location.href = '/login';
-        }
-      }, 1600);
+      if (cashVariance < 0) {
+        const formattedShortage = Math.abs(cashVariance).toLocaleString('en-US', {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2,
+        });
+        setShortageToast(`Shift Signed Out • Cash Shortage: -LKR ${formattedShortage}`);
+      }
     } else {
       setErrorMessage(res.error?.message || 'Failed to complete Shift Handover.');
     }
@@ -641,6 +683,12 @@ export function ShiftEndModal({
 
   return (
     <div className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-5 bg-black/75 backdrop-blur-sm animate-in fade-in duration-150">
+      {shortageToast && (
+        <div className="fixed top-5 right-5 z-[110] max-w-md bg-red-600 text-white border-2 border-red-400 rounded-xl px-4 py-3 shadow-2xl flex items-center gap-3 animate-in slide-in-from-top-3 duration-200">
+          <AlertTriangle className="w-5 h-5 shrink-0 text-white" />
+          <span className="text-xs sm:text-sm font-bold">{shortageToast}</span>
+        </div>
+      )}
       <div className="max-w-6xl w-[95vw] max-h-[92vh] flex flex-col bg-[#F8FAFC] border border-slate-200/90 rounded-2xl shadow-2xl overflow-hidden">
         {/* Refined Deep-Slate Executive Header */}
         <div className="bg-[#0F172A] px-6 py-4 text-white flex items-center justify-between shrink-0 shadow-sm">
@@ -769,12 +817,86 @@ export function ShiftEndModal({
               <span className="text-base font-semibold text-slate-600">Loading active shift information...</span>
             </div>
           ) : isSuccess ? (
-            <div className="py-16 text-center space-y-4">
-              <CheckCircle2 className="w-16 h-16 text-emerald-600 mx-auto animate-bounce" />
-              <h4 className="text-2xl font-bold text-slate-900">Shift Handover Completed!</h4>
-              <p className="text-sm text-slate-600 max-w-md mx-auto">
-                Shift for <strong className="text-emerald-700 font-bold">{cashierName}</strong> has been officially closed and verified. Completing handover...
-              </p>
+            <div className="py-10 px-4 text-center space-y-6 max-w-xl mx-auto">
+              {cashVariance < 0 ? (
+                <div className="bg-red-600 text-white border-2 border-red-500 rounded-2xl p-6 shadow-xl space-y-2.5 text-left">
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
+                      <AlertTriangle className="w-6 h-6 text-white" />
+                    </div>
+                    <div>
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-red-100 block">
+                        Shift Handover Completed &amp; Signed Out
+                      </span>
+                      <h4 className="text-lg sm:text-xl font-black tracking-tight text-white">
+                        SHIFT SIGNED OUT — CASH SHORTAGE: -LKR{' '}
+                        {Math.abs(cashVariance).toLocaleString('en-US', {
+                          minimumFractionDigits: 2,
+                          maximumFractionDigits: 2,
+                        })}
+                      </h4>
+                    </div>
+                  </div>
+                  <div className="pt-2 border-t border-red-500/80 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm font-mono text-red-50">
+                    <span>
+                      Expected:{' '}
+                      <strong className="text-white font-bold">
+                        LKR {expectedCash.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </strong>
+                    </span>
+                    <span>
+                      Counted:{' '}
+                      <strong className="text-white font-bold">
+                        LKR {totalDrawerCashCounted.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </strong>
+                    </span>
+                  </div>
+                </div>
+              ) : (
+                <div className="bg-emerald-50 border-2 border-emerald-400 text-emerald-900 rounded-2xl p-6 shadow-sm space-y-2.5">
+                  <CheckCircle2 className="w-14 h-14 text-emerald-600 mx-auto" />
+                  <h4 className="text-xl font-extrabold text-emerald-950">
+                    Shift Handover Completed &amp; Signed Out
+                  </h4>
+                  <p className="text-sm font-bold text-emerald-800">
+                    {cashVariance === 0
+                      ? 'Drawer Balanced (LKR 0.00 Variance)'
+                      : `Cash Excess: +LKR ${cashVariance.toLocaleString('en-US', {
+                          minimumFractionDigits: 2,
+                          maximumFractionDigits: 2,
+                        })}`}
+                  </p>
+                  <div className="pt-2 border-t border-emerald-200 flex flex-wrap items-center justify-center gap-4 text-xs sm:text-sm font-mono text-emerald-800">
+                    <span>
+                      Expected:{' '}
+                      <strong>
+                        LKR {expectedCash.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </strong>
+                    </span>
+                    <span>
+                      Counted:{' '}
+                      <strong>
+                        LKR {totalDrawerCashCounted.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </strong>
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              <div className="space-y-3">
+                <p className="text-xs sm:text-sm text-slate-600">
+                  Shift for <strong className="text-slate-900 font-bold">{cashierName}</strong> ({branchName}) has been closed. Redirecting to login in{' '}
+                  <strong className="font-mono text-slate-900">{logoutCountdown}s</strong>...
+                </p>
+                <button
+                  type="button"
+                  onClick={() => completeLogoutRedirect(savedShiftData)}
+                  className="px-6 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-bold shadow-md transition-all cursor-pointer inline-flex items-center gap-2"
+                >
+                  <LogOut className="w-4 h-4" />
+                  <span>Continue to Login</span>
+                </button>
+              </div>
             </div>
           ) : (
             <>
@@ -1517,6 +1639,68 @@ export function ShiftEndModal({
                         />
                       </div>
                     </div>
+                  </div>
+
+                  {/* High-Visibility Cash Variance / Shortage Alert Banner */}
+                  <div className={!isOwner ? 'max-w-2xl mx-auto' : ''}>
+                    {cashVariance < 0 ? (
+                      <div className="p-4 rounded-xl bg-red-50 border-2 border-red-500 text-red-800 shadow-sm flex items-start gap-3">
+                        <AlertTriangle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+                        <div className="min-w-0 flex-1">
+                          <div className="text-sm sm:text-base font-black tracking-tight text-red-900">
+                            CASH SHORTAGE DETECTED: -LKR{' '}
+                            {Math.abs(cashVariance).toLocaleString('en-US', {
+                              minimumFractionDigits: 2,
+                              maximumFractionDigits: 2,
+                            })}
+                          </div>
+                          <div className="text-xs font-mono font-semibold text-red-700 mt-1">
+                            Expected Drawer Cash: LKR{' '}
+                            {expectedCash.toLocaleString('en-US', {
+                              minimumFractionDigits: 2,
+                              maximumFractionDigits: 2,
+                            })}{' '}
+                            • Counted Cash: LKR{' '}
+                            {totalDrawerCashCounted.toLocaleString('en-US', {
+                              minimumFractionDigits: 2,
+                              maximumFractionDigits: 2,
+                            })}
+                          </div>
+                        </div>
+                      </div>
+                    ) : cashVariance === 0 ? (
+                      <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-400 text-emerald-800 flex items-center gap-2.5 shadow-2xs">
+                        <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
+                        <span className="text-xs sm:text-sm font-bold">
+                          DRAWER BALANCED (LKR 0.00 Variance)
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-400 text-amber-900 flex items-start gap-2.5 shadow-2xs">
+                        <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+                        <div>
+                          <div className="text-xs sm:text-sm font-bold">
+                            CASH EXCESS: +LKR{' '}
+                            {cashVariance.toLocaleString('en-US', {
+                              minimumFractionDigits: 2,
+                              maximumFractionDigits: 2,
+                            })}
+                          </div>
+                          <div className="text-[11px] font-mono text-amber-800 mt-0.5">
+                            Expected Drawer Cash: LKR{' '}
+                            {expectedCash.toLocaleString('en-US', {
+                              minimumFractionDigits: 2,
+                              maximumFractionDigits: 2,
+                            })}{' '}
+                            • Counted Cash: LKR{' '}
+                            {totalDrawerCashCounted.toLocaleString('en-US', {
+                              minimumFractionDigits: 2,
+                              maximumFractionDigits: 2,
+                            })}
+                          </div>
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   {/* Back Action */}
