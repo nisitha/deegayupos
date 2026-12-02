@@ -1548,10 +1548,10 @@ export function ShiftEndModal({
                         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                           <div>
                             <span className="font-semibold text-[15px] text-slate-900 block">
-                              Bank Deposit Amount (LKR)
+                              Bank Deposit Amount (Cash Taken Out for Bank)
                             </span>
                             <span className="text-xs text-slate-500 block mt-0.5">
-                              Cash taken out of drawer to deposit in bank (optional, default 0)
+                              Enter ONLY the cash taken out to deposit in the bank — remaining drawer float is calculated automatically below.
                             </span>
                           </div>
                           <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">

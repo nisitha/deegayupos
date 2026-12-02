@@ -2209,7 +2209,7 @@ export default function CashReconciliationPage() {
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                         {/* Column 1: Cash Inflows */}
                         <div className="p-3.5 rounded-xl bg-slate-950/60 border border-slate-800/90 space-y-2.5 text-xs">
-                          <div className="flex items-center justify-between pb-1.5 border-b border-slate-800 text-slate-400 font-bold uppercase tracking-wider text-[11px]">
+                          <div className="flex flex-wrap items-center justify-between gap-1.5 pb-1.5 border-b border-slate-800 text-slate-400 font-bold uppercase tracking-wider text-[11px]">
                             <span>Cash Inflows</span>
                             <span className="text-purple-400 font-mono">Drawer Receipts</span>
                           </div>
@@ -2248,7 +2248,7 @@ export default function CashReconciliationPage() {
 
                         {/* Column 2: Outflows & Remaining Drawer */}
                         <div className="p-3.5 rounded-xl bg-slate-950/60 border border-slate-800/90 space-y-2.5 text-xs">
-                          <div className="flex items-center justify-between pb-1.5 border-b border-slate-800 text-slate-400 font-bold uppercase tracking-wider text-[11px]">
+                          <div className="flex flex-wrap items-center justify-between gap-1.5 pb-1.5 border-b border-slate-800 text-slate-400 font-bold uppercase tracking-wider text-[11px]">
                             <span>Outflows & Remaining Drawer</span>
                             <span className="text-amber-400 font-mono">Disbursements & Float</span>
                           </div>
