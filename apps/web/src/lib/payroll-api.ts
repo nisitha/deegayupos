@@ -688,7 +688,10 @@ export async function generateMonthlyPayrollRun(
 
   const allAttendance = attendanceRes.data || [];
   const allShortages = (shortagesRes.data || []).filter(
-    (s: any) => s.status !== 'deducted' && s.status !== 'waived' && Number(s.amount || 0) !== 0
+    (s: any) =>
+      s.adjustment_type === 'salary_deduction' &&
+      (s.status || 'pending') === 'pending' &&
+      Number(s.amount || 0) > 0
   );
   const allAdvances = (advancesRes.data || []).filter(
     (a: any) => a.status !== 'deducted' && Number(a.amount || 0) > 0

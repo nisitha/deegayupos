@@ -23,6 +23,8 @@ import {
   CalendarCheck,
   Wallet,
   Printer,
+  Loader2,
+  Download,
   CheckCircle2,
   Check,
   Lock,
@@ -142,8 +144,27 @@ function PayrollHubContent() {
   const [csvParsing, setCsvParsing] = useState(false);
   const [parsedCsvRows, setParsedCsvRows] = useState<Array<Partial<StaffAttendanceLogDto>>>([]);
 
-  // Quick Attendance Date
+  // Quick Attendance Date & All-Month Toggle
   const [attendanceDate, setAttendanceDate] = useState(getColomboToday);
+  const [showAllMonthLogs, setShowAllMonthLogs] = useState(true);
+
+  // Mark Daily Attendance Modal State
+  const [isDailyAttModalOpen, setIsDailyAttModalOpen] = useState(false);
+  const [dailyAttUserId, setDailyAttUserId] = useState('');
+  const [dailyAttDate, setDailyAttDate] = useState(getColomboToday);
+  const [dailyAttStatus, setDailyAttStatus] = useState<'present' | 'half_day' | 'no_pay' | 'holiday'>('present');
+  const [dailyAttClockIn, setDailyAttClockIn] = useState('08:30');
+  const [dailyAttClockOut, setDailyAttClockOut] = useState('17:30');
+  const [dailyAttNormalOt, setDailyAttNormalOt] = useState('0');
+  const [dailyAttDoubleOt, setDailyAttDoubleOt] = useState('0');
+  const [dailyAttIsDoubleDay, setDailyAttIsDoubleDay] = useState(false);
+  const [savingDailyAtt, setSavingDailyAtt] = useState(false);
+
+  // Quick Monthly Attendance & OT Grid State (keyed by user_id)
+  const [monthlyOtGrid, setMonthlyOtGrid] = useState<
+    Record<string, { daysWorked: number; normalOt: number; doubleOt: number; noPayDays: number }>
+  >({});
+  const [savingMonthlyGrid, setSavingMonthlyGrid] = useState(false);
 
   // New Holiday Form State
   const [newHolidayDate, setNewHolidayDate] = useState(getColomboToday);
@@ -189,6 +210,152 @@ function PayrollHubContent() {
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  // Sync Filter Date & Daily Attendance Date when top month selector changes
+  useEffect(() => {
+    const today = getColomboToday();
+    if (today.startsWith(selectedMonth)) {
+      setAttendanceDate(today);
+      setDailyAttDate(today);
+    } else {
+      setAttendanceDate(`${selectedMonth}-01`);
+      setDailyAttDate(`${selectedMonth}-01`);
+    }
+  }, [selectedMonth]);
+
+  // Initialize Quick Monthly OT Grid from salaryProfiles + attendanceLogs
+  useEffect(() => {
+    if (salaryProfiles.length === 0) return;
+    const next: Record<string, { daysWorked: number; normalOt: number; doubleOt: number; noPayDays: number }> = {};
+    salaryProfiles.forEach((p) => {
+      const empLogs = attendanceLogs.filter((l) => l.user_id === p.user_id);
+      const daysWorked = empLogs.filter((l) => l.status === 'present' || l.status === 'holiday').length +
+        empLogs.filter((l) => l.status === 'half_day').length * 0.5;
+      const noPayDays = empLogs.filter((l) => l.status === 'no_pay').length;
+      const normalOt = empLogs.reduce((s, l) => s + Number(l.normal_ot_hours || 0), 0);
+      const doubleOt = empLogs.reduce((s, l) => s + Number(l.double_ot_hours || 0), 0);
+      next[p.user_id] = { daysWorked, normalOt, doubleOt, noPayDays };
+    });
+    setMonthlyOtGrid(next);
+  }, [salaryProfiles, attendanceLogs]);
+
+  // Auto-calculate OT hours when Time In / Time Out / Date changes in Mark Daily Attendance Modal
+  useEffect(() => {
+    if (dailyAttStatus !== 'present') {
+      setDailyAttNormalOt('0');
+      setDailyAttDoubleOt('0');
+      return;
+    }
+    const [inH, inM] = dailyAttClockIn.split(':').map(Number);
+    const [outH, outM] = dailyAttClockOut.split(':').map(Number);
+    if (
+      inH === undefined ||
+      inM === undefined ||
+      outH === undefined ||
+      outM === undefined ||
+      isNaN(inH) ||
+      isNaN(inM) ||
+      isNaN(outH) ||
+      isNaN(outM)
+    ) {
+      return;
+    }
+    const totalMins = (outH * 60 + outM) - (inH * 60 + inM);
+    const excessHours = Math.max(0, Math.round(((totalMins - 480) / 60) * 100) / 100);
+    const isHoliday = holidays.some((h) => h.holiday_date === dailyAttDate) || dailyAttIsDoubleDay;
+    if (isHoliday) {
+      setDailyAttNormalOt('0');
+      setDailyAttDoubleOt(String(excessHours));
+    } else {
+      setDailyAttNormalOt(String(excessHours));
+      setDailyAttDoubleOt('0');
+    }
+  }, [dailyAttClockIn, dailyAttClockOut, dailyAttDate, dailyAttStatus, dailyAttIsDoubleDay, holidays]);
+
+  const handleSaveDailyAttendance = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const targetUserId = dailyAttUserId || salaryProfiles[0]?.user_id;
+    if (!targetUserId || !dailyAttDate) return;
+    const prof = salaryProfiles.find((p) => p.user_id === targetUserId);
+    setSavingDailyAtt(true);
+    try {
+      await payrollApi.upsertAttendanceLog({
+        user_id: targetUserId,
+        branch_id: prof?.branch_id || null,
+        work_date: dailyAttDate,
+        clock_in: dailyAttStatus === 'present' || dailyAttStatus === 'half_day' ? dailyAttClockIn : null,
+        clock_out: dailyAttStatus === 'present' || dailyAttStatus === 'half_day' ? dailyAttClockOut : null,
+        status: dailyAttStatus,
+        normal_ot_hours: parseFloat(dailyAttNormalOt) || 0,
+        double_ot_hours: parseFloat(dailyAttDoubleOt) || 0,
+        is_double_ot_day: dailyAttIsDoubleDay || holidays.some((h) => h.holiday_date === dailyAttDate),
+      });
+      setIsDailyAttModalOpen(false);
+      showToast(`Attendance saved for ${prof?.full_name || 'Staff'} on ${dailyAttDate}.`);
+      await loadData(true);
+    } catch (err: any) {
+      showToast(err?.message || 'Failed to save daily attendance.', 'error');
+    } finally {
+      setSavingDailyAtt(false);
+    }
+  };
+
+  const handleSaveMonthlyOtGrid = async () => {
+    setSavingMonthlyGrid(true);
+    try {
+      const rowsToUpsert: any[] = [];
+      for (const prof of salaryProfiles) {
+        const entry = monthlyOtGrid[prof.user_id];
+        if (!entry) continue;
+        // Save/update a monthly summary log on the 1st of the selectedMonth if OT or days were entered
+        if (entry.normalOt > 0 || entry.doubleOt > 0 || entry.daysWorked > 0 || entry.noPayDays > 0) {
+          rowsToUpsert.push({
+            user_id: prof.user_id,
+            branch_id: prof.branch_id || null,
+            work_date: `${selectedMonth}-01`,
+            clock_in: '08:30',
+            clock_out: '17:30',
+            status: entry.noPayDays > 0 && entry.daysWorked === 0 ? 'no_pay' : 'present',
+            normal_ot_hours: Number(entry.normalOt || 0),
+            double_ot_hours: Number(entry.doubleOt || 0),
+            is_double_ot_day: Number(entry.doubleOt || 0) > 0,
+            notes: `Monthly OT Grid (${selectedMonth}): ${entry.daysWorked}d worked, ${entry.noPayDays}d no-pay`,
+          });
+        }
+      }
+      if (rowsToUpsert.length > 0) {
+        await payrollApi.bulkImportAttendanceLogs(rowsToUpsert);
+        showToast(`Saved Monthly Attendance & OT for ${formatMonthLabel(selectedMonth)}.`);
+        await loadData(true);
+      }
+    } catch (err: any) {
+      showToast(err?.message || 'Failed to save monthly OT grid.', 'error');
+    } finally {
+      setSavingMonthlyGrid(false);
+    }
+  };
+
+  const handleDownloadSampleCsv = () => {
+    const header = 'EmployeeCode,WorkDate,ClockIn,ClockOut,Status';
+    const sampleDate = `${selectedMonth}-20`;
+    const rows = [
+      `EMP-001,${sampleDate},08:30,18:30,present`,
+      `EMP-002,${sampleDate},08:30,17:30,present`,
+      `EMP-003,${sampleDate},08:30,19:00,present`,
+      `EMP-004,${sampleDate},08:30,18:00,present`,
+      `EMP-005,${sampleDate},08:30,17:30,present`,
+    ];
+    const csvContent = [header, ...rows].join('\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', 'deegayu-attendance-template.csv');
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
 
   // Current active payroll run for selected month
   const currentRun = useMemo(() => {
@@ -1014,18 +1181,47 @@ function PayrollHubContent() {
 
               {/* Action Toolbar */}
               <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-900 p-3 rounded-2xl border border-slate-800">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <Calendar className="w-4 h-4 text-indigo-400 ml-1" />
                   <span className="text-xs font-bold text-slate-400">Filter Date:</span>
                   <input
                     type="date"
                     value={attendanceDate}
-                    onChange={(e) => setAttendanceDate(e.target.value)}
-                    className="bg-slate-950 border border-slate-700 text-xs px-2.5 py-1 rounded-lg text-slate-200 focus:outline-hidden"
+                    disabled={showAllMonthLogs}
+                    onChange={(e) => {
+                      setShowAllMonthLogs(false);
+                      setAttendanceDate(e.target.value);
+                    }}
+                    className="bg-slate-950 border border-slate-700 text-xs px-2.5 py-1 rounded-lg text-slate-200 focus:outline-hidden disabled:opacity-40"
                   />
+                  <button
+                    type="button"
+                    onClick={() => setShowAllMonthLogs((v) => !v)}
+                    className={`px-2.5 py-1 text-[11px] font-bold rounded-lg border transition cursor-pointer ${
+                      showAllMonthLogs
+                        ? 'bg-indigo-600/25 border-indigo-500/40 text-indigo-300'
+                        : 'bg-slate-950 border-slate-700 text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {showAllMonthLogs ? `Showing All Logs in ${formatMonthLabel(selectedMonth)}` : `View All Logs in ${formatMonthLabel(selectedMonth)}`}
+                  </button>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!dailyAttUserId && salaryProfiles[0]?.user_id) {
+                        setDailyAttUserId(salaryProfiles[0].user_id);
+                      }
+                      setIsDailyAttModalOpen(true);
+                    }}
+                    className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white shadow-lg shadow-indigo-600/25 transition cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>Mark Daily Attendance</span>
+                  </button>
+
                   <button
                     onClick={() => setIsCsvModalOpen(true)}
                     className="flex items-center gap-2 px-3 py-1.5 text-xs font-bold rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-white transition cursor-pointer"
@@ -1041,6 +1237,136 @@ function PayrollHubContent() {
                     <CalendarCheck className="w-4 h-4 text-amber-400" />
                     Holiday / Double OT Calendar ({holidays.length})
                   </button>
+                </div>
+              </div>
+
+              {/* QUICK MONTHLY ATTENDANCE & OT (1.5x / 2.0x) ENTRY GRID */}
+              <div className="bg-slate-900/80 rounded-2xl border border-slate-800 overflow-hidden shadow-xl">
+                <div className="p-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-sm font-bold text-white tracking-wide flex items-center gap-2">
+                      <Clock className="w-4 h-4 text-indigo-400" />
+                      <span>Quick Monthly Attendance &amp; OT Entry ({formatMonthLabel(selectedMonth)})</span>
+                    </h2>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      Enter monthly totals directly for all 5 staff • Hourly OT base = Basic / 240 (1.5x Normal, 2.0x Double)
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={savingMonthlyGrid || salaryProfiles.length === 0}
+                    onClick={handleSaveMonthlyOtGrid}
+                    className="flex items-center gap-2 px-4 py-2 text-xs font-bold rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white shadow-lg shadow-emerald-600/20 transition cursor-pointer disabled:opacity-50"
+                  >
+                    {savingMonthlyGrid ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
+                    <span>Save Monthly Attendance &amp; OT</span>
+                  </button>
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-[#0F172A] text-white border-b border-slate-800 uppercase text-[10px] tracking-wider font-semibold">
+                      <tr>
+                        <th className="py-2.5 px-4">Employee</th>
+                        <th className="py-2.5 px-4">Branch</th>
+                        <th className="py-2.5 px-4">Days Worked</th>
+                        <th className="py-2.5 px-4">Normal OT (1.5x hrs)</th>
+                        <th className="py-2.5 px-4">Double OT (2.0x hrs)</th>
+                        <th className="py-2.5 px-4">No-Pay Days</th>
+                        <th className="py-2.5 px-4 text-right">Est. OT Payout (LKR)</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/60">
+                      {salaryProfiles.map((prof) => {
+                        const row = monthlyOtGrid[prof.user_id] || {
+                          daysWorked: 0,
+                          normalOt: 0,
+                          doubleOt: 0,
+                          noPayDays: 0,
+                        };
+                        const hourlyBase = Number(prof.basic_salary || 0) / 240;
+                        const otPayout =
+                          Math.round((row.normalOt * hourlyBase * 1.5 + row.doubleOt * hourlyBase * 2.0) * 100) / 100;
+
+                        return (
+                          <tr key={prof.id} className="hover:bg-slate-800/40">
+                            <td className="py-2.5 px-4 whitespace-nowrap">
+                              <div className="font-bold text-white">{prof.full_name}</div>
+                              <div className="text-[10px] text-slate-400 font-mono">
+                                {prof.employee_code} • Basic: {formatLKR(prof.basic_salary)}
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-4 text-slate-300 whitespace-nowrap">
+                              {prof.branch_name || 'Alawwa'}
+                            </td>
+                            <td className="py-2.5 px-4">
+                              <input
+                                type="number"
+                                min="0"
+                                step="0.5"
+                                value={row.daysWorked}
+                                onChange={(e) =>
+                                  setMonthlyOtGrid((prev) => ({
+                                    ...prev,
+                                    [prof.user_id]: { ...row, daysWorked: parseFloat(e.target.value) || 0 },
+                                  }))
+                                }
+                                className="w-20 px-2 py-1 rounded-lg bg-slate-950 border border-slate-700 text-white font-mono text-xs"
+                              />
+                            </td>
+                            <td className="py-2.5 px-4">
+                              <input
+                                type="number"
+                                min="0"
+                                step="0.5"
+                                value={row.normalOt}
+                                onChange={(e) =>
+                                  setMonthlyOtGrid((prev) => ({
+                                    ...prev,
+                                    [prof.user_id]: { ...row, normalOt: parseFloat(e.target.value) || 0 },
+                                  }))
+                                }
+                                className="w-20 px-2 py-1 rounded-lg bg-slate-950 border border-slate-700 text-amber-300 font-mono text-xs"
+                              />
+                            </td>
+                            <td className="py-2.5 px-4">
+                              <input
+                                type="number"
+                                min="0"
+                                step="0.5"
+                                value={row.doubleOt}
+                                onChange={(e) =>
+                                  setMonthlyOtGrid((prev) => ({
+                                    ...prev,
+                                    [prof.user_id]: { ...row, doubleOt: parseFloat(e.target.value) || 0 },
+                                  }))
+                                }
+                                className="w-20 px-2 py-1 rounded-lg bg-slate-950 border border-slate-700 text-rose-300 font-mono text-xs"
+                              />
+                            </td>
+                            <td className="py-2.5 px-4">
+                              <input
+                                type="number"
+                                min="0"
+                                step="0.5"
+                                value={row.noPayDays}
+                                onChange={(e) =>
+                                  setMonthlyOtGrid((prev) => ({
+                                    ...prev,
+                                    [prof.user_id]: { ...row, noPayDays: parseFloat(e.target.value) || 0 },
+                                  }))
+                                }
+                                className="w-20 px-2 py-1 rounded-lg bg-slate-950 border border-slate-700 text-slate-300 font-mono text-xs"
+                              />
+                            </td>
+                            <td className="py-2.5 px-4 text-right font-mono font-bold text-emerald-400 whitespace-nowrap">
+                              {formatLKR(otPayout)}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
                 </div>
               </div>
 
@@ -1444,6 +1770,8 @@ function PayrollHubContent() {
                           <th className="py-3 px-4">Employee</th>
                           <th className="py-3 px-4">Branch</th>
                           <th className="py-3 px-4">Attendance</th>
+                          <th className="py-3 px-4">Base + Allowances</th>
+                          <th className="py-3 px-4">Overtime (1.5x / 2.0x)</th>
                           <th className="py-3 px-4">Gross Earnings</th>
                           <th className="py-3 px-4">EPF (8%)</th>
                           <th className="py-3 px-4">Advances</th>
@@ -1488,18 +1816,30 @@ function PayrollHubContent() {
                                 )}
                               </td>
 
+                              {/* Base + Allowances */}
+                              <td className="py-3.5 px-4 whitespace-nowrap font-mono text-slate-300">
+                                <div>{formatLKR(emp.basic_salary)}</div>
+                                {(emp.fixed_allowance + emp.attendance_bonus) > 0 && (
+                                  <div className="text-[10px] text-emerald-400">
+                                    +{formatLKR(emp.fixed_allowance + emp.attendance_bonus)} allow.
+                                  </div>
+                                )}
+                              </td>
+
+                              {/* Overtime (1.5x / 2.0x) */}
+                              <td className="py-3.5 px-4 whitespace-nowrap font-mono">
+                                <div className="font-bold text-amber-400">
+                                  {formatLKR(emp.normal_ot_pay + emp.double_ot_pay)}
+                                </div>
+                                <div className="text-[10px] text-slate-400">
+                                  1.5x: {emp.normal_ot_hours}h • 2.0x: {emp.double_ot_hours}h
+                                </div>
+                              </td>
+
                               {/* Gross Earnings */}
                               <td className="py-3.5 px-4 whitespace-nowrap">
                                 <div className="font-mono font-bold text-white">
                                   {formatLKR(emp.gross_pay)}
-                                </div>
-                                <div className="text-[10px] text-slate-400 font-mono">
-                                  Base: {formatLKR(emp.basic_salary)}
-                                  {emp.normal_ot_pay + emp.double_ot_pay > 0 && (
-                                    <span className="text-amber-400 ml-1">
-                                      +OT: {formatLKR(emp.normal_ot_pay + emp.double_ot_pay)}
-                                    </span>
-                                  )}
                                 </div>
                               </td>
 
@@ -1785,6 +2125,145 @@ function PayrollHubContent() {
       )}
 
       {/* ==================================================================== */}
+      {/* MODAL: MARK DAILY ATTENDANCE                                         */}
+      {/* ==================================================================== */}
+      {isDailyAttModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-xs">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-md p-6 shadow-2xl animate-in zoom-in-95">
+            <div className="flex items-center justify-between pb-4 border-b border-slate-800">
+              <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                <Clock className="w-4 h-4 text-indigo-400" />
+                <span>Mark Daily Attendance</span>
+              </h3>
+              <button
+                type="button"
+                onClick={() => setIsDailyAttModalOpen(false)}
+                className="text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveDailyAttendance} className="mt-4 space-y-3 text-xs">
+              <div>
+                <label className="block font-bold text-slate-300 mb-1">Employee *</label>
+                <select
+                  value={dailyAttUserId || salaryProfiles[0]?.user_id || ''}
+                  onChange={(e) => setDailyAttUserId(e.target.value)}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white focus:outline-hidden"
+                >
+                  {salaryProfiles.map((p) => (
+                    <option key={p.user_id} value={p.user_id}>
+                      {p.employee_code} - {p.full_name} ({p.branch_name || 'Branch'})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-slate-300 mb-1">Work Date *</label>
+                  <input
+                    type="date"
+                    required
+                    value={dailyAttDate}
+                    onChange={(e) => setDailyAttDate(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white focus:outline-hidden"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-300 mb-1">Status *</label>
+                  <select
+                    value={dailyAttStatus}
+                    onChange={(e) => setDailyAttStatus(e.target.value as any)}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white focus:outline-hidden"
+                  >
+                    <option value="present">Present</option>
+                    <option value="half_day">Half Day</option>
+                    <option value="no_pay">No-Pay Leave</option>
+                    <option value="holiday">Paid Holiday</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-slate-300 mb-1">Time In</label>
+                  <input
+                    type="time"
+                    value={dailyAttClockIn}
+                    onChange={(e) => setDailyAttClockIn(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white focus:outline-hidden"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-300 mb-1">Time Out</label>
+                  <input
+                    type="time"
+                    value={dailyAttClockOut}
+                    onChange={(e) => setDailyAttClockOut(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white focus:outline-hidden"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-slate-300 mb-1">Normal OT (1.5x hrs)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.25"
+                    value={dailyAttNormalOt}
+                    onChange={(e) => setDailyAttNormalOt(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-amber-300 font-mono focus:outline-hidden"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-300 mb-1">Double OT (2.0x hrs)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.25"
+                    value={dailyAttDoubleOt}
+                    onChange={(e) => setDailyAttDoubleOt(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-rose-300 font-mono focus:outline-hidden"
+                  />
+                </div>
+              </div>
+
+              <label className="flex items-center gap-2 text-slate-300 cursor-pointer pt-1">
+                <input
+                  type="checkbox"
+                  checked={dailyAttIsDoubleDay}
+                  onChange={(e) => setDailyAttIsDoubleDay(e.target.checked)}
+                  className="rounded border-slate-700 bg-slate-950"
+                />
+                <span>Treat as Double OT (2.0x) Holiday / Off-Day</span>
+              </label>
+
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setIsDailyAttModalOpen(false)}
+                  className="px-4 py-2 rounded-xl bg-slate-800 text-slate-300 font-bold hover:bg-slate-700 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingDailyAtt}
+                  className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  {savingDailyAtt ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
+                  <span>Save Attendance</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* MODAL: BULK CSV / EXCEL ATTENDANCE IMPORT                            */}
       {/* ==================================================================== */}
       {isCsvModalOpen && (
@@ -1808,14 +2287,24 @@ function PayrollHubContent() {
             </div>
 
             <div className="mt-4 space-y-4 text-xs">
-              <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 text-slate-300">
-                <p className="font-bold text-white mb-1">Expected CSV Format (comma-separated):</p>
-                <code className="text-indigo-400 font-mono text-[11px] block">
-                  EmployeeCode/Name, WorkDate (YYYY-MM-DD), ClockIn (HH:MM), ClockOut (HH:MM), Status
-                </code>
-                <p className="text-[10px] text-slate-400 mt-1">
-                  Example: <span className="font-mono text-slate-300">EMP-001, 2026-11-20, 08:30, 18:30, present</span>
-                </p>
+              <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 text-slate-300 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <p className="font-bold text-white mb-1">Expected CSV Format (comma-separated):</p>
+                  <code className="text-indigo-400 font-mono text-[11px] block">
+                    EmployeeCode/Name, WorkDate (YYYY-MM-DD), ClockIn (HH:MM), ClockOut (HH:MM), Status
+                  </code>
+                  <p className="text-[10px] text-slate-400 mt-1">
+                    Example: <span className="font-mono text-slate-300">EMP-001, 2026-11-20, 08:30, 18:30, present</span>
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleDownloadSampleCsv}
+                  className="shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/40 text-indigo-300 text-xs font-bold cursor-pointer transition"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Download Sample CSV Template</span>
+                </button>
               </div>
 
               <div>
