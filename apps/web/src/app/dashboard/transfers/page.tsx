@@ -1049,9 +1049,29 @@ export default function StockTransfersPage() {
                   <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                   <input
                     type="text"
-                    placeholder="Search by medicine name, barcode, SKU (e.g. SKU-1805, Arishta)..."
+                    placeholder="Scan barcode or search by medicine name, SKU (e.g. SKU-1805, Arishta)..."
                     value={crossSearchQuery}
                     onChange={(e) => setCrossSearchQuery(e.target.value)}
+                    onKeyDown={async (e) => {
+                      if (e.key !== 'Enter') return;
+                      e.preventDefault();
+                      const clean = crossSearchQuery.replace(/[\r\n]+/g, '').trim().toLowerCase();
+                      if (!clean) return;
+                      const results =
+                        crossBranchResults.length > 0
+                          ? crossBranchResults
+                          : await transfersApi.searchCrossBranchInventory(clean);
+                      const exact = results.find(
+                        (it) =>
+                          (it.barcode || '').trim().toLowerCase() === clean ||
+                          (it.sku || '').trim().toLowerCase() === clean
+                      );
+                      const target = exact || (results.length === 1 ? results[0] : null);
+                      if (target) {
+                        handleAddItemToRequest(target, sourceBranchId);
+                        setCrossSearchQuery('');
+                      }
+                    }}
                     className="w-full pl-10 pr-24 py-2.5 text-xs sm:text-sm rounded-xl bg-white border border-slate-300 text-slate-900 placeholder-slate-400 focus:outline-none focus:border-blue-600 shadow-2xs"
                   />
                   {isSearchingCrossBranch && (

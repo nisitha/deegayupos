@@ -77,6 +77,8 @@ export function normalizeCatalogSearch(term: string): string {
     .replace(/veda/gi, 'weda')
     .replace(/sidda\s+ayurweda/gi, 'siddayurweda')
     .replace(/sidda\s+oshada/gi, 'siddaoshada')
+    .replace(/shoolahara/gi, 'shulahara')
+    .replace(/diyawediya/gi, 'diyawadiya')
     .replace(/\s+/g, ' ');
 }
 
@@ -676,7 +678,11 @@ export const transfersApi = {
       const nextNum = (count || 0) + 1;
       const trackingNumber = `TRF-${year}-${String(nextNum).padStart(4, '0')}`;
 
-      const requestedById = payload.requested_by_id || DEFAULT_OWNER_ID;
+      const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+      const requestedById =
+        payload.requested_by_id && uuidRegex.test(payload.requested_by_id)
+          ? payload.requested_by_id
+          : DEFAULT_OWNER_ID;
       const initialStatus: TransferStatus = payload.immediateApproval ? 'RECEIVED' : 'PENDING';
       const nowIso = new Date().toISOString();
 
