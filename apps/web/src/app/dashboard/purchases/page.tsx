@@ -35,6 +35,8 @@ import type {
 import { useTenantBranch } from '../../../context/tenant-branch-context';
 import { getCachedCatalogData } from '../../../lib/catalog-db';
 import { supabase } from '../../../lib/supabase';
+import { normalizeCatalogSearch } from '../../../lib/transfers-api';
+import { loadBrandSearchCodes, expandBrandShortcodeQuery } from '../../../lib/brand-codes';
 import {
   MotionPageShell,
   MotionStaggerGrid,
@@ -341,6 +343,7 @@ export default function PurchasesPage() {
       }
 
       // 5. Load full Catalog Products for autocomplete & barcode scanning (live DB + IndexedDB fallback)
+      loadBrandSearchCodes();
       try {
         const cached = await getCachedCatalogData<CatalogProductItem>('deegayu');
         if (cached && cached.products && cached.products.length > 50) {
@@ -467,29 +470,55 @@ export default function PurchasesPage() {
     }
   };
 
-  // Product Autocomplete Filter (Name, SKU & Barcode with scanner normalization)
+  const matchedGrnBrandCode = useMemo(() => {
+    const clean = productSearchTerm.replace(/[\r\n]+/g, '').trim();
+    return expandBrandShortcodeQuery(clean).matchedCode;
+  }, [productSearchTerm]);
+
+  // Product Autocomplete Filter (Name, SKU, Barcode, Phonetic & Company Shortcode with multi-token AND matching)
   const filteredCatalogProducts = useMemo(() => {
-    const term = productSearchTerm.replace(/[\r\n]+/g, '').trim().toLowerCase();
-    if (!term) return [];
+    const rawTerm = productSearchTerm.replace(/[\r\n]+/g, '').trim().toLowerCase();
+    if (!rawTerm) return [];
+
+    const { expandedQuery } = expandBrandShortcodeQuery(rawTerm);
+    const normTerm = normalizeCatalogSearch(expandedQuery);
+    const tokens = normTerm.split(/\s+/).filter(Boolean);
+
     const matches = catalogProducts.filter((p) => {
       const name = (p.name || '').toLowerCase();
       const sku = (p.sku || '').toLowerCase();
       const barcode = (p.barcode || '').trim().toLowerCase();
-      return name.includes(term) || sku.includes(term) || barcode.includes(term);
+
+      // Exact raw barcode or SKU match
+      if (barcode === rawTerm || sku === rawTerm) return true;
+
+      const normName = normalizeCatalogSearch(name);
+      const normSku = normalizeCatalogSearch(sku);
+
+      if (normName.includes(normTerm) || normSku.includes(normTerm) || barcode.includes(rawTerm)) {
+        return true;
+      }
+
+      if (tokens.length > 1) {
+        const combined = `${normName} ${normSku} ${barcode}`;
+        return tokens.every((t) => combined.includes(t));
+      }
+
+      return false;
     });
     // Prioritize exact barcode or SKU matches at the top
     matches.sort((a, b) => {
       const aExact =
-        (a.barcode || '').trim().toLowerCase() === term ||
-        (a.sku || '').trim().toLowerCase() === term;
+        (a.barcode || '').trim().toLowerCase() === rawTerm ||
+        (a.sku || '').trim().toLowerCase() === rawTerm;
       const bExact =
-        (b.barcode || '').trim().toLowerCase() === term ||
-        (b.sku || '').trim().toLowerCase() === term;
+        (b.barcode || '').trim().toLowerCase() === rawTerm ||
+        (b.sku || '').trim().toLowerCase() === rawTerm;
       if (aExact && !bExact) return -1;
       if (!aExact && bExact) return 1;
       return 0;
     });
-    return matches.slice(0, 25);
+    return matches.slice(0, 100);
   }, [catalogProducts, productSearchTerm]);
 
   // Helper: Directly add a catalog product (or increment qty by +1 if already in GRN list)
@@ -1803,11 +1832,18 @@ export default function PurchasesPage() {
                     <Package className="w-4 h-4 text-[#EA580C]" />
                     <span>Search Catalog Product (3,120 Ayurvedic Items)</span>
                   </div>
-                  {catalogProducts.length > 0 && (
-                    <span className="text-[10px] text-slate-400 font-mono">
-                      {catalogProducts.length} items loaded
-                    </span>
-                  )}
+                  <div className="flex items-center gap-2">
+                    {matchedGrnBrandCode && (
+                      <span className="px-2 py-0.5 rounded-md bg-indigo-50 border border-indigo-200 text-indigo-700 font-semibold text-[10px]">
+                        Code {matchedGrnBrandCode.code} → {matchedGrnBrandCode.company_prefix}
+                      </span>
+                    )}
+                    {catalogProducts.length > 0 && (
+                      <span className="text-[10px] text-slate-400 font-mono">
+                        {catalogProducts.length} items loaded
+                      </span>
+                    )}
+                  </div>
                 </div>
 
                 <div className="relative">
@@ -1844,7 +1880,7 @@ export default function PurchasesPage() {
 
                   {/* Autocomplete Dropdown */}
                   {!selectedProduct && (
-                    <div className="absolute top-full left-0 right-0 mt-1 bg-white border border-slate-200 rounded-xl shadow-xl z-20 max-h-56 overflow-y-auto divide-y divide-slate-100">
+                    <div className="absolute top-full left-0 right-0 mt-1 bg-white border border-slate-200 rounded-xl shadow-xl z-20 max-h-80 overflow-y-auto divide-y divide-slate-100">
                       {filteredCatalogProducts.length > 0 ? (
                         filteredCatalogProducts.map((p) => {
                           const stock = branchStockMap[p.id] ?? 0;

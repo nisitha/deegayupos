@@ -32,6 +32,7 @@ import {
   type CreateTransferItemPayload,
   type TransferPriority,
 } from '../../../lib/transfers-api';
+import { loadBrandSearchCodes, expandBrandShortcodeQuery } from '../../../lib/brand-codes';
 import {
   MotionPageShell,
   MotionStaggerGrid,
@@ -179,7 +180,12 @@ export default function StockTransfersPage() {
 
   useEffect(() => {
     loadTransfers();
+    loadBrandSearchCodes();
   }, [loadTransfers]);
+
+  const matchedBrandCode = useMemo(() => {
+    return expandBrandShortcodeQuery(crossSearchQuery).matchedCode;
+  }, [crossSearchQuery]);
 
   // Live Cross-Branch Search execution
   const executeCrossBranchSearch = useCallback(async (q: string) => {
@@ -1029,8 +1035,13 @@ export default function StockTransfersPage() {
                   <label className="text-xs font-bold uppercase tracking-wider text-slate-700 block">
                     Live 3-Branch Inventory Search
                   </label>
-                  <span className="text-[11px] text-slate-400">
-                    Supports regular catalog products &amp; 7 Special Stock items
+                  <span className="text-[11px] text-slate-400 flex items-center gap-2">
+                    {matchedBrandCode && (
+                      <span className="px-2 py-0.5 rounded-md bg-indigo-50 border border-indigo-200 text-indigo-700 font-semibold text-[10px]">
+                        Code {matchedBrandCode.code} → {matchedBrandCode.company_prefix}
+                      </span>
+                    )}
+                    <span>Supports regular catalog products &amp; 7 Special Stock items</span>
                   </span>
                 </div>
 
@@ -1053,7 +1064,7 @@ export default function StockTransfersPage() {
 
                 {/* 3-Branch Availability Results Matrix */}
                 {crossBranchResults.length > 0 ? (
-                  <div className="max-h-72 overflow-y-auto rounded-2xl border border-slate-200 bg-white divide-y divide-slate-100 shadow-xs">
+                  <div className="max-h-80 overflow-y-auto rounded-2xl border border-slate-200 bg-white divide-y divide-slate-100 shadow-xs">
                     {crossBranchResults.slice(0, 100).map((item) => {
                       const alawwaStock = item.availability['00f4cdcb-7d1c-4026-b57a-6e66c33b0c54'] || 0;
                       const damStock = item.availability['fa68e4a0-a515-44c8-a082-5b5590366658'] || 0;

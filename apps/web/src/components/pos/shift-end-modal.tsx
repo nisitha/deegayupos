@@ -79,9 +79,9 @@ export function ShiftEndModal({
   const [localShift, setLocalShift] = useState<CashierShiftDto | null>(activeShift);
   const [isLoadingShift, setIsLoadingShift] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isConfirmLockOpen, setIsConfirmLockOpen] = useState(false);
   const [isSuccess, setIsSuccess] = useState(false);
-  const [logoutCountdown, setLogoutCountdown] = useState<number>(6);
-  const [savedShiftData, setSavedShiftData] = useState<CashierShiftDto | null>(null);
+  const [logoutCountdown, setLogoutCountdown] = useState<number>(10);
   const [shortageToast, setShortageToast] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -470,10 +470,7 @@ export function ShiftEndModal({
   }, [totalDrawerCashCounted, expectedCash]);
 
   const completeLogoutRedirect = React.useCallback(
-    (shiftData: CashierShiftDto | null) => {
-      if (shiftData) {
-        onConfirmEndShift(shiftData);
-      }
+    () => {
       onClose();
       if (typeof window !== 'undefined') {
         localStorage.removeItem('pixelcraft_auth_token');
@@ -482,24 +479,24 @@ export function ShiftEndModal({
         window.location.href = '/login';
       }
     },
-    [onConfirmEndShift, onClose]
+    [onClose]
   );
 
   useEffect(() => {
     if (!isSuccess) return;
-    setLogoutCountdown(6);
+    setLogoutCountdown(10);
     const interval = setInterval(() => {
       setLogoutCountdown((prev) => {
         if (prev <= 1) {
           clearInterval(interval);
-          completeLogoutRedirect(savedShiftData);
+          completeLogoutRedirect();
           return 0;
         }
         return prev - 1;
       });
     }, 1000);
     return () => clearInterval(interval);
-  }, [isSuccess, savedShiftData, completeLogoutRedirect]);
+  }, [isSuccess, completeLogoutRedirect]);
 
   const currentShift = activeShift || localShift;
 
@@ -667,16 +664,24 @@ export function ShiftEndModal({
     setIsSubmitting(false);
 
     if (res.success && res.data) {
-      setSavedShiftData(res.data);
+      setIsConfirmLockOpen(false);
+      // Atomically lock session and notify parent before revealing variance
+      onConfirmEndShift(res.data);
+      if (typeof window !== 'undefined') {
+        localStorage.removeItem('pixelcraft_auth_token');
+        localStorage.removeItem('pixelcraft_user');
+        localStorage.removeItem('pixelcraft_active_cashier');
+      }
       setIsSuccess(true);
       if (cashVariance < 0) {
         const formattedShortage = Math.abs(cashVariance).toLocaleString('en-US', {
           minimumFractionDigits: 2,
           maximumFractionDigits: 2,
         });
-        setShortageToast(`Shift Signed Out • Cash Shortage: -LKR ${formattedShortage}`);
+        setShortageToast(`Shift Closed & Locked • Cash Shortage: -LKR ${formattedShortage}`);
       }
     } else {
+      setIsConfirmLockOpen(false);
       setErrorMessage(res.error?.message || 'Failed to complete Shift Handover.');
     }
   };
@@ -819,17 +824,17 @@ export function ShiftEndModal({
           ) : isSuccess ? (
             <div className="py-10 px-4 text-center space-y-6 max-w-xl mx-auto">
               {cashVariance < 0 ? (
-                <div className="bg-red-600 text-white border-2 border-red-500 rounded-2xl p-6 shadow-xl space-y-2.5 text-left">
+                <div className="bg-red-600 text-white border-2 border-red-500 rounded-2xl p-6 shadow-xl space-y-3 text-left">
                   <div className="flex items-center gap-3">
                     <div className="w-10 h-10 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
                       <AlertTriangle className="w-6 h-6 text-white" />
                     </div>
                     <div>
                       <span className="text-[11px] font-bold uppercase tracking-wider text-red-100 block">
-                        Shift Handover Completed &amp; Signed Out
+                        Shift Handover Completed &amp; Locked
                       </span>
                       <h4 className="text-lg sm:text-xl font-black tracking-tight text-white">
-                        SHIFT SIGNED OUT — CASH SHORTAGE: -LKR{' '}
+                        SHIFT CLOSED &amp; LOCKED — CASH SHORTAGE: -LKR{' '}
                         {Math.abs(cashVariance).toLocaleString('en-US', {
                           minimumFractionDigits: 2,
                           maximumFractionDigits: 2,
@@ -839,34 +844,55 @@ export function ShiftEndModal({
                   </div>
                   <div className="pt-2 border-t border-red-500/80 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm font-mono text-red-50">
                     <span>
-                      Expected:{' '}
+                      Expected Drawer Cash:{' '}
                       <strong className="text-white font-bold">
                         LKR {expectedCash.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                       </strong>
                     </span>
                     <span>
-                      Counted:{' '}
+                      Counted Cash:{' '}
                       <strong className="text-white font-bold">
+                        LKR {totalDrawerCashCounted.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </strong>
+                    </span>
+                  </div>
+                  <div className="pt-2 border-t border-red-500/80 text-xs font-bold text-red-100 flex items-center gap-2">
+                    <Lock className="w-4 h-4 shrink-0" />
+                    <span>This shift is permanently locked and cannot be edited. Please notify the Owner.</span>
+                  </div>
+                </div>
+              ) : cashVariance === 0 ? (
+                <div className="bg-emerald-50 border-2 border-emerald-400 text-emerald-900 rounded-2xl p-6 shadow-sm space-y-2.5">
+                  <CheckCircle2 className="w-14 h-14 text-emerald-600 mx-auto" />
+                  <h4 className="text-lg sm:text-xl font-extrabold text-emerald-950">
+                    SHIFT CLOSED &amp; LOCKED — DRAWER BALANCED (LKR 0.00 Variance)
+                  </h4>
+                  <div className="pt-2 border-t border-emerald-200 flex flex-wrap items-center justify-center gap-4 text-xs sm:text-sm font-mono text-emerald-800">
+                    <span>
+                      Expected:{' '}
+                      <strong>
+                        LKR {expectedCash.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </strong>
+                    </span>
+                    <span>
+                      Counted:{' '}
+                      <strong>
                         LKR {totalDrawerCashCounted.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                       </strong>
                     </span>
                   </div>
                 </div>
               ) : (
-                <div className="bg-emerald-50 border-2 border-emerald-400 text-emerald-900 rounded-2xl p-6 shadow-sm space-y-2.5">
-                  <CheckCircle2 className="w-14 h-14 text-emerald-600 mx-auto" />
-                  <h4 className="text-xl font-extrabold text-emerald-950">
-                    Shift Handover Completed &amp; Signed Out
+                <div className="bg-amber-50 border-2 border-amber-400 text-amber-900 rounded-2xl p-6 shadow-sm space-y-2.5">
+                  <CheckCircle2 className="w-14 h-14 text-amber-600 mx-auto" />
+                  <h4 className="text-lg sm:text-xl font-extrabold text-amber-950">
+                    SHIFT CLOSED &amp; LOCKED — CASH EXCESS: +LKR{' '}
+                    {cashVariance.toLocaleString('en-US', {
+                      minimumFractionDigits: 2,
+                      maximumFractionDigits: 2,
+                    })}
                   </h4>
-                  <p className="text-sm font-bold text-emerald-800">
-                    {cashVariance === 0
-                      ? 'Drawer Balanced (LKR 0.00 Variance)'
-                      : `Cash Excess: +LKR ${cashVariance.toLocaleString('en-US', {
-                          minimumFractionDigits: 2,
-                          maximumFractionDigits: 2,
-                        })}`}
-                  </p>
-                  <div className="pt-2 border-t border-emerald-200 flex flex-wrap items-center justify-center gap-4 text-xs sm:text-sm font-mono text-emerald-800">
+                  <div className="pt-2 border-t border-amber-200 flex flex-wrap items-center justify-center gap-4 text-xs sm:text-sm font-mono text-amber-800">
                     <span>
                       Expected:{' '}
                       <strong>
@@ -885,16 +911,16 @@ export function ShiftEndModal({
 
               <div className="space-y-3">
                 <p className="text-xs sm:text-sm text-slate-600">
-                  Shift for <strong className="text-slate-900 font-bold">{cashierName}</strong> ({branchName}) has been closed. Redirecting to login in{' '}
+                  Shift for <strong className="text-slate-900 font-bold">{cashierName}</strong> ({branchName}) has been closed. Signing out to login in{' '}
                   <strong className="font-mono text-slate-900">{logoutCountdown}s</strong>...
                 </p>
                 <button
                   type="button"
-                  onClick={() => completeLogoutRedirect(savedShiftData)}
+                  onClick={() => completeLogoutRedirect()}
                   className="px-6 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-bold shadow-md transition-all cursor-pointer inline-flex items-center gap-2"
                 >
                   <LogOut className="w-4 h-4" />
-                  <span>Continue to Login</span>
+                  <span>Sign Out to Login</span>
                 </button>
               </div>
             </div>
@@ -1641,68 +1667,6 @@ export function ShiftEndModal({
                     </div>
                   </div>
 
-                  {/* High-Visibility Cash Variance / Shortage Alert Banner */}
-                  <div className={!isOwner ? 'max-w-2xl mx-auto' : ''}>
-                    {cashVariance < 0 ? (
-                      <div className="p-4 rounded-xl bg-red-50 border-2 border-red-500 text-red-800 shadow-sm flex items-start gap-3">
-                        <AlertTriangle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
-                        <div className="min-w-0 flex-1">
-                          <div className="text-sm sm:text-base font-black tracking-tight text-red-900">
-                            CASH SHORTAGE DETECTED: -LKR{' '}
-                            {Math.abs(cashVariance).toLocaleString('en-US', {
-                              minimumFractionDigits: 2,
-                              maximumFractionDigits: 2,
-                            })}
-                          </div>
-                          <div className="text-xs font-mono font-semibold text-red-700 mt-1">
-                            Expected Drawer Cash: LKR{' '}
-                            {expectedCash.toLocaleString('en-US', {
-                              minimumFractionDigits: 2,
-                              maximumFractionDigits: 2,
-                            })}{' '}
-                            • Counted Cash: LKR{' '}
-                            {totalDrawerCashCounted.toLocaleString('en-US', {
-                              minimumFractionDigits: 2,
-                              maximumFractionDigits: 2,
-                            })}
-                          </div>
-                        </div>
-                      </div>
-                    ) : cashVariance === 0 ? (
-                      <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-400 text-emerald-800 flex items-center gap-2.5 shadow-2xs">
-                        <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
-                        <span className="text-xs sm:text-sm font-bold">
-                          DRAWER BALANCED (LKR 0.00 Variance)
-                        </span>
-                      </div>
-                    ) : (
-                      <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-400 text-amber-900 flex items-start gap-2.5 shadow-2xs">
-                        <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
-                        <div>
-                          <div className="text-xs sm:text-sm font-bold">
-                            CASH EXCESS: +LKR{' '}
-                            {cashVariance.toLocaleString('en-US', {
-                              minimumFractionDigits: 2,
-                              maximumFractionDigits: 2,
-                            })}
-                          </div>
-                          <div className="text-[11px] font-mono text-amber-800 mt-0.5">
-                            Expected Drawer Cash: LKR{' '}
-                            {expectedCash.toLocaleString('en-US', {
-                              minimumFractionDigits: 2,
-                              maximumFractionDigits: 2,
-                            })}{' '}
-                            • Counted Cash: LKR{' '}
-                            {totalDrawerCashCounted.toLocaleString('en-US', {
-                              minimumFractionDigits: 2,
-                              maximumFractionDigits: 2,
-                            })}
-                          </div>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
                   {/* Back Action */}
                   <div className={`flex items-center justify-start pt-2 ${!isOwner ? 'max-w-2xl mx-auto' : ''}`}>
                     <button
@@ -1778,7 +1742,7 @@ export function ShiftEndModal({
                 ) : (
                   <button
                     type="button"
-                    onClick={handleFinalSubmit}
+                    onClick={() => setIsConfirmLockOpen(true)}
                     disabled={isSubmitting || isBankDepositExceeding || !isBankDepositValid}
                     className="min-h-[44px] px-6 py-2.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white rounded-xl text-[14px] sm:text-[15px] font-bold flex items-center justify-center gap-2 shadow-lg shadow-emerald-600/20 active:scale-95 transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                   >
@@ -1800,6 +1764,52 @@ export function ShiftEndModal({
           </div>
         )}
       </div>
+
+      {/* Confirm & Lock Shift Handover Modal */}
+      {isConfirmLockOpen && !isSuccess && (
+        <div className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-100">
+          <div className="bg-white rounded-2xl max-w-md w-full border border-slate-200 shadow-2xl p-6 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
+                <Lock className="w-5 h-5" />
+              </div>
+              <div>
+                <h4 className="text-base font-bold text-slate-900">
+                  Confirm &amp; Lock Shift Handover?
+                </h4>
+                <p className="text-xs sm:text-sm text-slate-600 mt-1 leading-relaxed">
+                  Once confirmed, this shift will be permanently closed and locked. You will not be able to return or modify drawer cash or Special Stock counts.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onClick={() => setIsConfirmLockOpen(false)}
+                className="px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 transition-colors cursor-pointer disabled:opacity-50"
+              >
+                Go Back
+              </button>
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onClick={handleFinalSubmit}
+                className="px-5 py-2 rounded-xl text-xs sm:text-sm font-bold text-white bg-emerald-600 hover:bg-emerald-700 shadow-sm flex items-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
+              >
+                {isSubmitting ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>Locking Shift...</span>
+                  </>
+                ) : (
+                  <span>Yes, Confirm &amp; Lock Shift</span>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

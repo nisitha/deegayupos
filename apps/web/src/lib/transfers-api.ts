@@ -1,4 +1,5 @@
 import { supabase } from './supabase';
+import { expandBrandShortcodeQuery, loadBrandSearchCodes } from './brand-codes';
 
 // ============================================================================
 // CONSTANTS & 3 OPERATING BRANCHES (NO MAIN STORE)
@@ -229,7 +230,9 @@ export const transfersApi = {
    */
   searchCrossBranchInventory: async (query?: string): Promise<CrossBranchProductItem[]> => {
     try {
-      const q = (query || '').trim().toLowerCase();
+      const rawQ = (query || '').trim().toLowerCase();
+      await loadBrandSearchCodes();
+      const { expandedQuery } = expandBrandShortcodeQuery(rawQ);
 
       // 1. Fetch active products, categories, brands, modaka configs, active shifts, and stock levels concurrently
       const [prodRes, catRes, brandRes, modakaRes, stockRes, shiftsRes] = await Promise.all([
@@ -304,11 +307,11 @@ export const transfersApi = {
       const damWh = BRANCH_ID_TO_WAREHOUSE['fa68e4a0-a515-44c8-a082-5b5590366658'];
       const girWh = BRANCH_ID_TO_WAREHOUSE['197693d6-4247-48df-b614-6fcde9e34f7d'];
 
-      const normQ = normalizeCatalogSearch(q);
+      const normQ = normalizeCatalogSearch(expandedQuery);
       const qTokens = normQ.split(/\s+/).filter(Boolean);
 
       const allProducts = (prodRes.data || []).filter((p: any) => {
-        if (!normQ) return true;
+        if (!normQ && !rawQ) return true;
         const catName = p.category_id ? categoryMap.get(p.category_id) || '' : '';
         const brName = p.brand_id ? brandMap.get(p.brand_id) || '' : '';
         const normName = normalizeCatalogSearch(p.name || '');
@@ -316,6 +319,11 @@ export const transfersApi = {
         const normBarcode = (p.barcode || '').toLowerCase().trim();
         const normCat = normalizeCatalogSearch(catName);
         const normBrand = normalizeCatalogSearch(brName);
+
+        // Preserve exact raw barcode/SKU match even if rawQ is a numeric shortcode
+        if (rawQ && (normBarcode === rawQ || normSku === rawQ)) {
+          return true;
+        }
 
         if (
           normName.includes(normQ) ||

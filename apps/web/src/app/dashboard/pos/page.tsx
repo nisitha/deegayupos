@@ -54,6 +54,8 @@ import { performAppLogout } from '../../../lib/auth-utils';
 import { ReceiptModal } from '../../../components/pos/receipt-modal';
 import { ShiftStartModal } from '../../../components/pos/shift-start-modal';
 import { ShiftEndModal } from '../../../components/pos/shift-end-modal';
+import { BrandCodesModal } from '../../../components/pos/brand-codes-modal';
+import { loadBrandSearchCodes, expandBrandShortcodeQuery, type BrandSearchCode } from '../../../lib/brand-codes';
 import { ModakaStockInModal } from '../../../components/pos/modaka-stock-in-modal';
 import { SpecialBulkModal, type SpecialBulkSelection } from '../../../components/pos/special-bulk-modal';
 import { DiscountPickerModal } from '../../../components/pos/discount-picker-modal';
@@ -381,6 +383,12 @@ function ConfidencyPosPageContent() {
   const [completedSale, setCompletedSale] = useState<SaleDto | null>(null);
   const [showReceiptModal, setShowReceiptModal] = useState(false);
   const [isEndShiftModalOpen, setIsEndShiftModalOpen] = useState(false);
+  const [isBrandCodesModalOpen, setIsBrandCodesModalOpen] = useState(false);
+  const [brandCodes, setBrandCodes] = useState<BrandSearchCode[]>([]);
+
+  useEffect(() => {
+    loadBrandSearchCodes().then(setBrandCodes);
+  }, []);
   const [isModakaStockInModalOpen, setIsModakaStockInModalOpen] = useState(false);
   const [isSavingSpecialStockIn, setIsSavingSpecialStockIn] = useState(false);
   const isSavingSpecialStockInRef = useRef(false);
@@ -792,7 +800,7 @@ function ConfidencyPosPageContent() {
     return counts;
   }, [productsWithDept]);
 
-  // Ultra-Fast In-Memory Search (< 1-2ms) using deferredSearchQuery & pre-indexed strings
+  // Ultra-Fast In-Memory Search (< 1-2ms) using deferredSearchQuery, pre-indexed strings & company shortcodes
   const filteredProducts = useMemo(() => {
     const rawTerm = deferredSearchQuery.trim().toLowerCase();
     const hasDept = selectedDeptId !== 'all';
@@ -801,7 +809,8 @@ function ConfidencyPosPageContent() {
       return productsWithDept;
     }
 
-    const tokens = rawTerm ? rawTerm.split(/\s+/).filter(Boolean) : [];
+    const { expandedQuery } = expandBrandShortcodeQuery(rawTerm, brandCodes);
+    const tokens = expandedQuery ? expandedQuery.toLowerCase().split(/\s+/).filter(Boolean) : [];
 
     return productsWithDept.filter((p) => {
       if (hasDept && p.departmentId !== selectedDeptId) {
@@ -809,28 +818,37 @@ function ConfidencyPosPageContent() {
       }
       if (tokens.length === 0) return true;
 
+      // Preserve exact raw barcode match
+      if (rawTerm && (p.barcode || '').trim().toLowerCase() === rawTerm) {
+        return true;
+      }
+
       const str = p._searchStr;
       for (const token of tokens) {
         if (!str.includes(token)) return false;
       }
       return true;
     });
-  }, [productsWithDept, deferredSearchQuery, selectedDeptId]);
+  }, [productsWithDept, deferredSearchQuery, selectedDeptId, brandCodes]);
 
   // Fast Live Autocomplete Results for Keystroke Dropdown (Top 15 Matches)
   const liveSearchResults = useMemo(() => {
     const rawTerm = deferredSearchQuery.trim().toLowerCase();
     if (!rawTerm) return [];
 
-    const tokens = rawTerm.split(/\s+/).filter(Boolean);
+    const { expandedQuery } = expandBrandShortcodeQuery(rawTerm, brandCodes);
+    const tokens = expandedQuery ? expandedQuery.toLowerCase().split(/\s+/).filter(Boolean) : [];
     const results: typeof productsWithDept = [];
 
     for (const p of productsWithDept) {
-      let matches = true;
-      for (const token of tokens) {
-        if (!p._searchStr.includes(token)) {
-          matches = false;
-          break;
+      let matches = (p.barcode || '').trim().toLowerCase() === rawTerm;
+      if (!matches) {
+        matches = true;
+        for (const token of tokens) {
+          if (!p._searchStr.includes(token)) {
+            matches = false;
+            break;
+          }
         }
       }
       if (matches) {
@@ -839,7 +857,7 @@ function ConfidencyPosPageContent() {
       }
     }
     return results;
-  }, [productsWithDept, deferredSearchQuery]);
+  }, [productsWithDept, deferredSearchQuery, brandCodes]);
 
   // Reset pagination to 48 when department filter or search query changes
   useEffect(() => {
@@ -1917,6 +1935,17 @@ function ConfidencyPosPageContent() {
                 1g/1ml
               </button>
             </div>
+
+            {/* Company Codes Button */}
+            <button
+              type="button"
+              onClick={() => setIsBrandCodesModalOpen(true)}
+              className="bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-semibold text-[13px] sm:text-sm px-2.5 py-1.5 rounded-lg shadow-2xs active:scale-95 transition-all cursor-pointer flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              title="Manage Company Prefix Shortcodes (e.g. 11 -> Wanamandawe)"
+            >
+              <Layers className="w-4 h-4" />
+              <span className="whitespace-nowrap hidden sm:inline">Company Codes</span>
+            </button>
 
             {/* End Shift (Shift Off) Button - only shown for regular cashiers */}
             {!isOwner && (
@@ -3562,6 +3591,13 @@ function ConfidencyPosPageContent() {
             searchInputRef.current?.focus();
           }, 150);
         }}
+      />
+
+      {/* 2b. Company Prefix Shortcodes Modal */}
+      <BrandCodesModal
+        isOpen={isBrandCodesModalOpen}
+        onClose={() => setIsBrandCodesModalOpen(false)}
+        onUpdated={setBrandCodes}
       />
 
       {/* 2. End Shift Modal */}
