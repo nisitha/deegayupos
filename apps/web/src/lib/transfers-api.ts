@@ -79,6 +79,7 @@ export function normalizeCatalogSearch(term: string): string {
     .replace(/sidda\s+oshada/gi, 'siddaoshada')
     .replace(/shoolahara/gi, 'shulahara')
     .replace(/diyawediya/gi, 'diyawadiya')
+    .replace(/v/gi, 'w')
     .replace(/\s+/g, ' ');
 }
 
@@ -236,14 +237,38 @@ export const transfersApi = {
       await loadBrandSearchCodes();
       const { expandedQuery } = expandBrandShortcodeQuery(rawQ);
 
-      // 1. Fetch active products, categories, brands, modaka configs, active shifts, and stock levels concurrently
-      const [prodRes, catRes, brandRes, modakaRes, stockRes, shiftsRes] = await Promise.all([
-        supabase
-          .from('products')
-          .select('id, name, sku, barcode, retail_price, cost_price, is_active, category_id, brand_id')
-          .eq('is_active', true)
-          .order('name', { ascending: true })
-          .limit(10000),
+      // 1. Fetch active products (parallel 1,000-row range batches to bypass PostgREST 1,000-row cap),
+      //    categories, brands, modaka configs, active shifts, and stock levels concurrently
+      const batchRanges = [
+        [0, 999],
+        [1000, 1999],
+        [2000, 2999],
+        [3000, 3999],
+        [4000, 4999],
+        [5000, 5999],
+      ] as const;
+
+      const [prodBatches, stockBatches, catRes, brandRes, modakaRes, shiftsRes] = await Promise.all([
+        Promise.all(
+          batchRanges.map(([from, to]) =>
+            supabase
+              .from('products')
+              .select('id, name, sku, barcode, retail_price, cost_price, is_active, category_id, brand_id')
+              .eq('is_active', true)
+              .order('name', { ascending: true })
+              .range(from, to)
+          )
+        ),
+        Promise.all(
+          batchRanges.map(([from, to]) =>
+            supabase
+              .from('stock_levels')
+              .select('product_id, warehouse_id, quantity_on_hand')
+              .in('warehouse_id', ACTIVE_WAREHOUSE_IDS)
+              .order('id', { ascending: true })
+              .range(from, to)
+          )
+        ),
         supabase.from('categories').select('id, name').limit(1000),
         supabase.from('brands').select('id, name').limit(1000),
         supabase
@@ -251,16 +276,28 @@ export const transfersApi = {
           .select('id, product_id, custom_rate, is_active, products(id, name, sku)')
           .eq('is_active', true),
         supabase
-          .from('stock_levels')
-          .select('product_id, warehouse_id, quantity_on_hand')
-          .in('warehouse_id', ACTIVE_WAREHOUSE_IDS)
-          .limit(10000),
-        supabase
           .from('cashier_shifts')
           .select('id, branch_id, status')
           .eq('status', 'open')
           .order('started_at', { ascending: false }),
       ]);
+
+      const prodMap = new Map<string, any>();
+      prodBatches.forEach((b) => {
+        (b.data || []).forEach((p: any) => {
+          if (p.id && !prodMap.has(p.id)) prodMap.set(p.id, p);
+        });
+      });
+      const prodRes = { data: Array.from(prodMap.values()) };
+
+      const stockRowsDedup = new Map<string, any>();
+      stockBatches.forEach((b) => {
+        (b.data || []).forEach((sl: any) => {
+          const key = `${sl.warehouse_id}_${sl.product_id}`;
+          if (!stockRowsDedup.has(key)) stockRowsDedup.set(key, sl);
+        });
+      });
+      const stockRes = { data: Array.from(stockRowsDedup.values()) };
 
       const categoryMap = new Map<string, string>();
       (catRes.data || []).forEach((c: any) => {
