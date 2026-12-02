@@ -102,7 +102,7 @@ function PayrollHubContent() {
   const [selectedBranchId, setSelectedBranchId] = useState<string>('ALL');
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [toastMessage, setToastMessage] = useState<{ text: string; variant: 'success' | 'error' } | null>(null);
 
   // Data States
   const [shortages, setShortages] = useState<CashierShortageLedgerDto[]>([]);
@@ -149,11 +149,11 @@ function PayrollHubContent() {
   const [newHolidayDate, setNewHolidayDate] = useState(getColomboToday);
   const [newHolidayName, setNewHolidayName] = useState('');
 
-  const showToast = useCallback((msg: string) => {
-    setToastMessage(msg);
+  const showToast = useCallback((msg: string, variant: 'success' | 'error' = 'success') => {
+    setToastMessage({ text: msg, variant });
     setTimeout(() => {
       setToastMessage(null);
-    }, 4000);
+    }, 4500);
   }, []);
 
   // Fetch all data
@@ -179,7 +179,7 @@ function PayrollHubContent() {
       setPayrollRuns(runsData);
     } catch (err: any) {
       console.error('[PayrollHub] Failed to load payroll data:', err);
-      showToast('Error loading payroll records. Please try again.');
+      showToast(`Error loading payroll records: ${err?.message || 'Please try again.'}`, 'error');
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -207,7 +207,7 @@ function PayrollHubContent() {
       await loadData(true);
     } catch (err: any) {
       console.error('Error generating payroll run:', err);
-      showToast(err.message || 'Failed to generate monthly payroll.');
+      showToast(err.message || 'Failed to generate monthly payroll.', 'error');
     } finally {
       setGeneratingRun(false);
     }
@@ -499,9 +499,19 @@ function PayrollHubContent() {
     <MotionPageShell className="min-h-screen bg-[#0B0F19] text-slate-100 p-4 sm:p-6 lg:p-8 font-sans antialiased">
       {/* Toast Notification */}
       {toastMessage && (
-        <div className="fixed top-5 right-5 z-50 flex items-center gap-2 px-4 py-3 bg-emerald-600 text-white text-xs font-semibold rounded-xl shadow-2xl animate-in fade-in slide-in-from-top-2">
-          <Sparkles className="w-4 h-4 shrink-0" />
-          <span>{toastMessage}</span>
+        <div
+          className={`fixed top-5 right-5 z-50 flex items-center gap-2 px-4 py-3 text-white text-xs font-semibold rounded-xl shadow-2xl animate-in fade-in slide-in-from-top-2 border ${
+            toastMessage.variant === 'error'
+              ? 'bg-rose-600 border-rose-500'
+              : 'bg-emerald-600 border-emerald-500'
+          }`}
+        >
+          {toastMessage.variant === 'error' ? (
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+          ) : (
+            <Sparkles className="w-4 h-4 shrink-0" />
+          )}
+          <span>{toastMessage.text}</span>
         </div>
       )}
 
