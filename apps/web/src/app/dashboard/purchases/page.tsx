@@ -350,16 +350,36 @@ export default function PurchasesPage() {
           setCatalogProducts(cached.products);
         }
 
-        // Always fetch fresh full catalog (up to 10,000 items) including barcodes
-        const { data: prods } = await supabase
-          .from('products')
-          .select('id, name, sku, barcode, cost_price, retail_price')
-          .eq('is_active', true)
-          .order('name', { ascending: true })
-          .limit(10000);
-        if (prods && prods.length > 0) {
+        // Always fetch fresh full catalog in parallel 1,000-row range batches (bypasses PostgREST 1,000-row cap)
+        const batchRanges = [
+          [0, 999],
+          [1000, 1999],
+          [2000, 2999],
+          [3000, 3999],
+          [4000, 4999],
+        ] as const;
+
+        const batchResponses = await Promise.all(
+          batchRanges.map(([from, to]) =>
+            supabase
+              .from('products')
+              .select('id, name, sku, barcode, cost_price, retail_price')
+              .eq('is_active', true)
+              .order('name', { ascending: true })
+              .range(from, to)
+          )
+        );
+
+        const allProds: any[] = [];
+        for (const res of batchResponses) {
+          if (res.data && res.data.length > 0) {
+            allProds.push(...res.data);
+          }
+        }
+
+        if (allProds.length > 0) {
           setCatalogProducts(
-            prods.map((p: any) => ({
+            allProds.map((p: any) => ({
               id: p.id,
               name: p.name,
               sku: p.sku || '',
@@ -474,6 +494,41 @@ export default function PurchasesPage() {
     const clean = productSearchTerm.replace(/[\r\n]+/g, '').trim();
     return expandBrandShortcodeQuery(clean).matchedCode;
   }, [productSearchTerm]);
+
+  // Live Duplicate-Check Suggestions inside "Add New Catalog Item" modal
+  const quickProdNameMatches = useMemo(() => {
+    const raw = quickProdName.trim().toLowerCase();
+    if (raw.length < 2) return [];
+    const { expandedQuery } = expandBrandShortcodeQuery(raw);
+    const normTerm = normalizeCatalogSearch(expandedQuery);
+    const tokens = normTerm.split(/\s+/).filter(Boolean);
+    if (tokens.length === 0) return [];
+
+    return catalogProducts
+      .filter((p) => {
+        const normName = normalizeCatalogSearch(p.name || '');
+        const normSku = normalizeCatalogSearch(p.sku || '');
+        if (normName.includes(normTerm) || normSku.includes(normTerm)) return true;
+        if (tokens.length > 1) {
+          const combined = `${normName} ${normSku}`;
+          return tokens.every((t) => combined.includes(t));
+        }
+        return false;
+      })
+      .slice(0, 8);
+  }, [catalogProducts, quickProdName]);
+
+  const quickProdBarcodeMatch = useMemo(() => {
+    const clean = quickProdBarcode.replace(/[\r\n]+/g, '').trim().toLowerCase();
+    if (clean.length < 3) return null;
+    return (
+      catalogProducts.find(
+        (p) =>
+          (p.barcode || '').trim().toLowerCase() === clean ||
+          (p.sku || '').trim().toLowerCase() === clean
+      ) || null
+    );
+  }, [catalogProducts, quickProdBarcode]);
 
   // Product Autocomplete Filter (Name, SKU, Barcode, Phonetic & Company Shortcode with multi-token AND matching)
   const filteredCatalogProducts = useMemo(() => {
@@ -1610,7 +1665,7 @@ export default function PurchasesPage() {
                   title="Quick create a new catalog product"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  <span>+ Add Item</span>
+                  <span>Add Item</span>
                 </button>
                 <button
                   type="button"
@@ -1663,7 +1718,7 @@ export default function PurchasesPage() {
                         title="Add new catalog item"
                       >
                         <Plus className="w-3 h-3" />
-                        <span>+ Add Item</span>
+                        <span>Add Item</span>
                       </button>
                       <span className="text-slate-300">|</span>
                       <button
@@ -1689,6 +1744,29 @@ export default function PurchasesPage() {
                   </select>
                 </div>
               </div>
+
+              {quickProdBarcodeMatch && (
+                <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-xs flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <span className="font-bold">Barcode already assigned to:</span>{' '}
+                    <span className="font-semibold">{quickProdBarcodeMatch.name}</span>{' '}
+                    <span className="font-mono text-[11px]">({quickProdBarcodeMatch.sku})</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      addProductToGrnList(quickProdBarcodeMatch, 1);
+                      setIsQuickProductOpen(false);
+                      setQuickProdName('');
+                      setQuickProdSku('');
+                      setQuickProdBarcode('');
+                    }}
+                    className="shrink-0 px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold cursor-pointer"
+                  >
+                    Use Existing Item in GRN
+                  </button>
+                </div>
+              )}
 
               {/* Invoice No & Notes */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -2222,7 +2300,7 @@ export default function PurchasesPage() {
           QUICK ADD SUPPLIER MODAL
       ===================================================================== */}
       {isQuickSupplierOpen && (
-        <div className="fixed inset-0 z-60 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs animate-in fade-in duration-100">
+        <div className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs animate-in fade-in duration-100">
           <div className="bg-white rounded-2xl max-w-md w-full border border-slate-200 shadow-2xl p-5 space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
@@ -2311,7 +2389,7 @@ export default function PurchasesPage() {
           QUICK ADD CATALOG ITEM SUB-MODAL
       ===================================================================== */}
       {isQuickProductOpen && (
-        <div className="fixed inset-0 z-60 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs animate-in fade-in duration-100">
+        <div className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs animate-in fade-in duration-100">
           <div className="bg-white rounded-2xl max-w-lg w-full border border-slate-200 shadow-2xl p-5 space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
@@ -2340,6 +2418,44 @@ export default function PurchasesPage() {
                   onChange={(e) => setQuickProdName(e.target.value)}
                   className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-none focus:border-[#EA580C]"
                 />
+                {quickProdNameMatches.length > 0 && (
+                  <div className="mt-2 rounded-xl border border-amber-200 bg-amber-50/60 overflow-hidden">
+                    <div className="px-3 py-1.5 bg-amber-100/70 border-b border-amber-200 text-[11px] font-bold text-amber-900 flex items-center justify-between">
+                      <span>Existing Catalog Matches (Prevent Duplicates)</span>
+                      <span className="font-mono text-[10px]">{quickProdNameMatches.length} found</span>
+                    </div>
+                    <div className="max-h-40 overflow-y-auto divide-y divide-amber-100">
+                      {quickProdNameMatches.map((m) => (
+                        <div
+                          key={m.id}
+                          className="px-3 py-2 flex items-center justify-between gap-2 bg-white/80 hover:bg-white text-xs"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="font-semibold text-slate-900 truncate">{m.name}</div>
+                            <div className="text-[10px] text-slate-500 font-mono flex items-center flex-wrap gap-2">
+                              <span>SKU: {m.sku}</span>
+                              {m.barcode && <span>Barcode: {m.barcode}</span>}
+                              <span>LKR {m.retailPrice.toLocaleString()}</span>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              addProductToGrnList(m, 1);
+                              setIsQuickProductOpen(false);
+                              setQuickProdName('');
+                              setQuickProdSku('');
+                              setQuickProdBarcode('');
+                            }}
+                            className="shrink-0 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer shadow-2xs"
+                          >
+                            Use This Item in GRN
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -2388,6 +2504,29 @@ export default function PurchasesPage() {
                   </select>
                 </div>
               </div>
+
+              {quickProdBarcodeMatch && (
+                <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-xs flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <span className="font-bold">Barcode already assigned to:</span>{' '}
+                    <span className="font-semibold">{quickProdBarcodeMatch.name}</span>{' '}
+                    <span className="font-mono text-[11px]">({quickProdBarcodeMatch.sku})</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      addProductToGrnList(quickProdBarcodeMatch, 1);
+                      setIsQuickProductOpen(false);
+                      setQuickProdName('');
+                      setQuickProdSku('');
+                      setQuickProdBarcode('');
+                    }}
+                    className="shrink-0 px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold cursor-pointer"
+                  >
+                    Use Existing Item in GRN
+                  </button>
+                </div>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
