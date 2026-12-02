@@ -977,7 +977,7 @@ export async function getPayrollRuns(
     .from('payroll_run_items')
     .select('*')
     .in('payroll_run_id', runIds)
-    .order('created_at', { ascending: true });
+    .order('id', { ascending: true });
 
   if (itemsErr) {
     console.error('[payrollApi] getPayrollRuns items error:', itemsErr.message);
