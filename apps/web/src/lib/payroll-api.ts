@@ -457,6 +457,7 @@ export async function getCashierShortagesLedger(
   let query = supabase
     .from('shift_financial_adjustments')
     .select('*')
+    .eq('adjustment_type', 'salary_deduction')
     .order('adjustment_date', { ascending: false });
 
   if (month) {
@@ -486,7 +487,7 @@ export async function getCashierShortagesLedger(
   (branchesRes.data || []).forEach((b: any) => branchMap.set(b.id, b.name));
 
   return (adjRes.data || [])
-    .filter((row: any) => row.adjustment_type === 'salary_deduction' || Number(row.amount) > 0)
+    .filter((row: any) => row.adjustment_type === 'salary_deduction' && Number(row.amount) > 0)
     .map((row: any) => ({
       id: row.id,
       adjustment_date: String(row.adjustment_date).split('T')[0] || String(row.adjustment_date || ''),
