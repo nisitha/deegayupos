@@ -89,7 +89,7 @@ export function ModakaStockInModal({
           sortSpecialStockItems(
             activeShift.modakaEntries.map((e) => {
               const bStock = stockMap.get(e.productId) || 0;
-              const open = Number(e.openingQty || 0) === 0 ? bStock : Number(e.openingQty || 0);
+              const open = Number(e.openingQty ?? 0);
               return {
                 productId: e.productId,
                 productName: e.productName || 'Special Item',
