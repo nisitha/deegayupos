@@ -118,6 +118,12 @@ export default function LoginPage() {
   const [lockoutTimer, setLockoutTimer] = useState(0);
 
   useEffect(() => {
+    if (typeof window !== 'undefined') {
+      sessionStorage.removeItem('pos_signing_out');
+    }
+  }, []);
+
+  useEffect(() => {
     if (lockoutTimer <= 0) return;
     const interval = setInterval(() => {
       setLockoutTimer((prev) => {

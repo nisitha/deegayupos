@@ -70,7 +70,7 @@ export function ShiftEndModal({
   activeShift,
   branchName,
   cashierName,
-  onConfirmEndShift,
+  onConfirmEndShift: _onConfirmEndShift,
   branchId,
   cashierId,
   isOwner = false,
@@ -490,26 +490,76 @@ export function ShiftEndModal({
         .select('id, name')
         .eq('is_active', true)
         .order('created_at', { ascending: true })
-        .then(({ data }) => {
+        .then(({ data, error }) => {
+          if (error) {
+            console.warn('[ShiftEndModal] expense_categories load warning:', error.message);
+            return;
+          }
           if (data && data.length > 0) {
             setExpenseCategories(data);
             setSelectedExpenseCategoryId((prev) => prev || data[0]!.id);
           }
         });
+
+      const targetId = activeShift?.id || localShift?.id;
+      if (targetId) {
+        supabase
+          .from('expenses')
+          .select('id, category_id, category_name, amount, notes')
+          .eq('shift_id', targetId)
+          .order('created_at', { ascending: true })
+          .then(({ data, error }) => {
+            if (error) {
+              console.warn('[ShiftEndModal] expenses hydrate warning:', error.message);
+              return;
+            }
+            if (data && data.length > 0) {
+              const hydrated = data.map((r: any) => ({
+                id: r.id,
+                categoryId: r.category_id || null,
+                categoryName: r.category_name || 'Other',
+                amount: Number(r.amount || 0),
+                notes: r.notes || '',
+              }));
+              setExpenseItems(hydrated);
+              setOtherExpenses(Math.round(hydrated.reduce((s, it) => s + it.amount, 0) * 100) / 100);
+            } else {
+              const existingAmt = Number(activeShift?.otherExpenses || localShift?.otherExpenses || 0);
+              if (existingAmt > 0) {
+                setExpenseItems([
+                  {
+                    id: 'baseline-existing',
+                    categoryId: null,
+                    categoryName: 'Other',
+                    amount: existingAmt,
+                    notes: 'Existing shift expense',
+                  },
+                ]);
+              } else {
+                setExpenseItems([]);
+              }
+            }
+          });
+      }
     }
-  }, [isOpen]);
+  }, [isOpen, activeShift?.id, localShift?.id, activeShift?.otherExpenses, localShift?.otherExpenses]);
 
   const handleAddExpenseCategory = async () => {
     const trimmed = newExpenseCategoryName.trim();
     if (!trimmed) return;
     setIsAddingCategory(true);
+    setErrorMessage(null);
     try {
       const { data, error } = await supabase
         .from('expense_categories')
         .upsert({ name: trimmed, is_active: true }, { onConflict: 'name' })
         .select('id, name')
         .single();
-      if (!error && data) {
+      if (error) {
+        setErrorMessage(`Failed to save expense category: ${error.message}`);
+        return;
+      }
+      if (data) {
         setExpenseCategories((prev) => {
           const exists = prev.some((c) => c.id === data.id || c.name.toLowerCase() === data.name.toLowerCase());
           return exists ? prev : [...prev, data];
@@ -746,29 +796,35 @@ export function ShiftEndModal({
     setIsSubmitting(false);
 
     if (res.success && res.data) {
-      if (expenseItems.length > 0) {
-        try {
-          const todayDate = new Date().toISOString().slice(0, 10);
-          await supabase.from('expenses').insert(
-            expenseItems.map((it) => ({
-              branch_id: targetShift.branchId,
-              shift_id: targetShift.id,
-              category_id: it.categoryId,
-              category_name: it.categoryName,
-              amount: it.amount,
-              notes: it.notes || null,
-              recorded_by: targetShift.cashierId || null,
-              expense_date: todayDate,
-            }))
-          );
-        } catch (expErr) {
-          console.warn('[ShiftEndModal] expenses insert warning:', expErr);
+      const itemsToPersist = expenseItems.filter((it) => it.id !== 'baseline-existing');
+      if (itemsToPersist.length > 0) {
+        const shiftDateStr = targetShift.shiftDate
+          ? String(targetShift.shiftDate).slice(0, 10)
+          : new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Colombo' }).format(new Date());
+
+        await supabase.from('expenses').delete().eq('shift_id', targetShift.id);
+        const { error: expErr } = await supabase.from('expenses').insert(
+          itemsToPersist.map((it) => ({
+            branch_id: targetShift.branchId,
+            shift_id: targetShift.id,
+            category_id: it.categoryId,
+            category_name: it.categoryName,
+            amount: it.amount,
+            notes: it.notes || null,
+            recorded_by: targetShift.cashierId || null,
+            expense_date: shiftDateStr,
+          }))
+        );
+        if (expErr) {
+          setIsConfirmLockOpen(false);
+          setErrorMessage(`Shift closed, but failed to save itemized expenses: ${expErr.message}`);
+          return;
         }
       }
       setIsConfirmLockOpen(false);
-      // Atomically lock session and notify parent before revealing variance
-      onConfirmEndShift(res.data);
+      // Mark signing out so POS page never auto-opens ShiftStartModal during the 10s summary
       if (typeof window !== 'undefined') {
+        sessionStorage.setItem('pos_signing_out', '1');
         localStorage.removeItem('pixelcraft_auth_token');
         localStorage.removeItem('pixelcraft_user');
         localStorage.removeItem('pixelcraft_active_cashier');

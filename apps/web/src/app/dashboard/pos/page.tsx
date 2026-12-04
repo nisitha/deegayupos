@@ -504,6 +504,10 @@ function ConfidencyPosPageContent() {
 
   // Active Cashier Shift Lifecycle
   const refreshActiveShift = useCallback(async () => {
+    if (typeof window !== 'undefined' && sessionStorage.getItem('pos_signing_out') === '1') {
+      setIsLoadingShift(false);
+      return;
+    }
     const branchToQuery = selectedBranchId || effectiveBranchId;
     if (!branchToQuery) {
       setIsLoadingShift(false);
