@@ -142,6 +142,20 @@ export function ShiftEndModal({
     }>
   >([]);
   const [otherExpenses, setOtherExpenses] = useState<number>(0);
+  const [expenseCategories, setExpenseCategories] = useState<{ id: string; name: string }[]>([
+    { id: 'default-stationery', name: 'Stationery' },
+    { id: 'default-electricity', name: 'Electricity Bill' },
+    { id: 'default-water', name: 'Water Bill' },
+    { id: 'default-rental', name: 'Shop Rental' },
+  ]);
+  const [expenseItems, setExpenseItems] = useState<
+    { id: string; categoryId: string | null; categoryName: string; amount: number; notes: string }[]
+  >([]);
+  const [selectedExpenseCategoryId, setSelectedExpenseCategoryId] = useState<string>('');
+  const [newExpenseCategoryName, setNewExpenseCategoryName] = useState<string>('');
+  const [newExpenseAmount, setNewExpenseAmount] = useState<string>('');
+  const [newExpenseNotes, setNewExpenseNotes] = useState<string>('');
+  const [isAddingCategory, setIsAddingCategory] = useState<boolean>(false);
   const [bankDepositAmountInput, setBankDepositAmountInput] = useState<string>('');
   const [selectedBankId, setSelectedBankId] = useState<string>('');
   const [customBankDetails, setCustomBankDetails] = useState<string>('');
@@ -469,6 +483,74 @@ export function ShiftEndModal({
     return Math.round((totalDrawerCashCounted - expectedCash) * 100) / 100;
   }, [totalDrawerCashCounted, expectedCash]);
 
+  useEffect(() => {
+    if (isOpen) {
+      supabase
+        .from('expense_categories')
+        .select('id, name')
+        .eq('is_active', true)
+        .order('created_at', { ascending: true })
+        .then(({ data }) => {
+          if (data && data.length > 0) {
+            setExpenseCategories(data);
+            setSelectedExpenseCategoryId((prev) => prev || data[0]!.id);
+          }
+        });
+    }
+  }, [isOpen]);
+
+  const handleAddExpenseCategory = async () => {
+    const trimmed = newExpenseCategoryName.trim();
+    if (!trimmed) return;
+    setIsAddingCategory(true);
+    try {
+      const { data, error } = await supabase
+        .from('expense_categories')
+        .upsert({ name: trimmed, is_active: true }, { onConflict: 'name' })
+        .select('id, name')
+        .single();
+      if (!error && data) {
+        setExpenseCategories((prev) => {
+          const exists = prev.some((c) => c.id === data.id || c.name.toLowerCase() === data.name.toLowerCase());
+          return exists ? prev : [...prev, data];
+        });
+        setSelectedExpenseCategoryId(data.id);
+        setNewExpenseCategoryName('');
+      }
+    } finally {
+      setIsAddingCategory(false);
+    }
+  };
+
+  const handleAddExpenseItem = () => {
+    const amt = parseFloat(newExpenseAmount);
+    if (isNaN(amt) || amt <= 0) return;
+    const cat = expenseCategories.find((c) => c.id === selectedExpenseCategoryId) || expenseCategories[0];
+    const catId = cat && !cat.id.startsWith('default-') ? cat.id : null;
+    const catName = cat?.name || 'Other';
+
+    const nextItems = [
+      ...expenseItems,
+      {
+        id: crypto.randomUUID(),
+        categoryId: catId,
+        categoryName: catName,
+        amount: Math.round(amt * 100) / 100,
+        notes: newExpenseNotes.trim(),
+      },
+    ];
+    setExpenseItems(nextItems);
+    setOtherExpenses(Math.round(nextItems.reduce((s, it) => s + it.amount, 0) * 100) / 100);
+    setNewExpenseAmount('');
+    setNewExpenseNotes('');
+  };
+
+  const handleRemoveExpenseItem = (id: string) => {
+    const nextItems = expenseItems.filter((it) => it.id !== id);
+    setExpenseItems(nextItems);
+    setOtherExpenses(Math.round(nextItems.reduce((s, it) => s + it.amount, 0) * 100) / 100);
+  };
+
   const completeLogoutRedirect = React.useCallback(
     () => {
       onClose();
@@ -664,6 +746,25 @@ export function ShiftEndModal({
     setIsSubmitting(false);
 
     if (res.success && res.data) {
+      if (expenseItems.length > 0) {
+        try {
+          const todayDate = new Date().toISOString().slice(0, 10);
+          await supabase.from('expenses').insert(
+            expenseItems.map((it) => ({
+              branch_id: targetShift.branchId,
+              shift_id: targetShift.id,
+              category_id: it.categoryId,
+              category_name: it.categoryName,
+              amount: it.amount,
+              notes: it.notes || null,
+              recorded_by: targetShift.cashierId || null,
+              expense_date: todayDate,
+            }))
+          );
+        } catch (expErr) {
+          console.warn('[ShiftEndModal] expenses insert warning:', expErr);
+        }
+      }
       setIsConfirmLockOpen(false);
       // Atomically lock session and notify parent before revealing variance
       onConfirmEndShift(res.data);
@@ -1518,29 +1619,115 @@ export function ShiftEndModal({
                         </div>
                       </div>
 
-                      {/* Other Expenses */}
-                      <div className="flex items-center justify-between gap-3 pt-1">
-                        <div>
-                          <span className="font-semibold text-[15px] text-slate-900 block">
-                            Other Expenses
-                          </span>
-                          <span className="text-xs text-slate-500 block mt-0.5">
-                            Petty cash, meals, transport, maintenance
-                          </span>
+                      {/* Other Expenses (Itemized Category Dropdown + Enter-to-Add) */}
+                      <div className="pt-2 space-y-3 border-t border-slate-100">
+                        <div className="flex items-center justify-between gap-3">
+                          <div>
+                            <span className="font-semibold text-[15px] text-slate-900 block">
+                              Other Expenses
+                            </span>
+                            <span className="text-xs text-slate-500 block mt-0.5">
+                              Select a category or type a new one and press Enter
+                            </span>
+                          </div>
+                          <div className="text-right font-mono text-base font-bold text-rose-700">
+                            - LKR {otherExpenses.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          </div>
                         </div>
-                        <div className="flex items-center gap-2 shrink-0">
-                          <span className="text-xs font-bold text-rose-600">- LKR</span>
-                          <input
-                            type="number"
-                            step="0.01"
-                            inputMode="decimal"
-                            placeholder="0.00"
-                            disabled={isClosedLocked}
-                            value={otherExpenses || ''}
-                            onChange={(e) => setOtherExpenses(parseFloat(e.target.value) || 0)}
-                            className="w-36 h-11 px-3 text-right font-mono text-lg font-bold tabular-nums bg-rose-50/50 text-rose-900 border border-rose-200 rounded-lg focus:border-rose-400 focus:ring-2 focus:ring-rose-200 focus:outline-none disabled:opacity-60 disabled:cursor-not-allowed"
-                          />
-                        </div>
+
+                        {!isClosedLocked && (
+                          <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+                            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                              <select
+                                value={selectedExpenseCategoryId || expenseCategories[0]?.id || ''}
+                                onChange={(e) => setSelectedExpenseCategoryId(e.target.value)}
+                                className="sm:col-span-4 px-2.5 py-2 text-xs rounded-lg border border-slate-300 bg-white text-slate-800 font-medium focus:outline-none focus:border-indigo-500"
+                              >
+                                {expenseCategories.map((c) => (
+                                  <option key={c.id} value={c.id}>
+                                    {c.name}
+                                  </option>
+                                ))}
+                              </select>
+                              <input
+                                type="number"
+                                min="0"
+                                step="0.01"
+                                placeholder="Amount (LKR)"
+                                value={newExpenseAmount}
+                                onChange={(e) => setNewExpenseAmount(e.target.value)}
+                                className="sm:col-span-3 px-2.5 py-2 text-xs rounded-lg border border-slate-300 bg-white font-mono font-bold text-slate-900 focus:outline-none focus:border-indigo-500"
+                              />
+                              <input
+                                type="text"
+                                placeholder="Note (optional)"
+                                value={newExpenseNotes}
+                                onChange={(e) => setNewExpenseNotes(e.target.value)}
+                                className="sm:col-span-3 px-2.5 py-2 text-xs rounded-lg border border-slate-300 bg-white text-slate-800 focus:outline-none focus:border-indigo-500"
+                              />
+                              <button
+                                type="button"
+                                onClick={handleAddExpenseItem}
+                                disabled={!newExpenseAmount || parseFloat(newExpenseAmount) <= 0}
+                                className="sm:col-span-2 px-3 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer disabled:opacity-40"
+                              >
+                                Add
+                              </button>
+                            </div>
+
+                            <div className="flex items-center gap-2 pt-1">
+                              <input
+                                type="text"
+                                placeholder="Add New Category (e.g. Transport, Cleaning) & press Enter..."
+                                value={newExpenseCategoryName}
+                                onChange={(e) => setNewExpenseCategoryName(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    handleAddExpenseCategory();
+                                  }
+                                }}
+                                className="flex-1 px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 bg-white text-slate-800 focus:outline-none focus:border-indigo-500"
+                              />
+                              <button
+                                type="button"
+                                disabled={isAddingCategory || !newExpenseCategoryName.trim()}
+                                onClick={handleAddExpenseCategory}
+                                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold cursor-pointer disabled:opacity-40"
+                              >
+                                {isAddingCategory ? 'Saving...' : 'Save Category'}
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        {expenseItems.length > 0 && (
+                          <div className="rounded-xl border border-slate-200 divide-y divide-slate-100 overflow-hidden bg-white text-xs">
+                            {expenseItems.map((it) => (
+                              <div key={it.id} className="px-3 py-2 flex items-center justify-between gap-2">
+                                <div className="min-w-0">
+                                  <span className="font-bold text-slate-800">{it.categoryName}</span>
+                                  {it.notes && <span className="text-slate-400 ml-2">({it.notes})</span>}
+                                </div>
+                                <div className="flex items-center gap-2 shrink-0">
+                                  <span className="font-mono font-bold text-rose-700">
+                                    LKR {it.amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                  </span>
+                                  {!isClosedLocked && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleRemoveExpenseItem(it.id)}
+                                      className="text-slate-400 hover:text-rose-600 font-bold px-1 cursor-pointer"
+                                      title="Remove expense"
+                                    >
+                                      ×
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
                       </div>
 
                       {/* Bank Deposit Amount (Manual Input) */}
