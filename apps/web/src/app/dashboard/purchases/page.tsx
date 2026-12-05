@@ -136,7 +136,9 @@ export default function PurchasesPage() {
       productSku: string;
       receivedQuantity: number;
       unitCost: number;
-      retailPrice?: number;
+      retailPrice: number;
+      originalUnitCost: number;
+      originalRetailPrice: number;
       batchNumber: string;
       expiryDate: string;
     }[]
@@ -597,6 +599,8 @@ export default function PurchasesPage() {
             receivedQuantity: qtyToAdd,
             unitCost: Number(product.costPrice || 0),
             retailPrice: Number(product.retailPrice || 0),
+            originalUnitCost: Number(product.costPrice || 0),
+            originalRetailPrice: Number(product.retailPrice || 0),
             batchNumber: newBatch,
             expiryDate: newExpiry,
           },
@@ -869,6 +873,7 @@ export default function PurchasesPage() {
       }
 
       // 3. Increment stock_levels and update product cost/retail price
+      let updatedPriceCount = 0;
       for (const item of grnItems) {
         try {
           const { data: existingStock } = await supabase
@@ -901,6 +906,9 @@ export default function PurchasesPage() {
           }
 
           // Update product prices
+          const priceChanged =
+            Number(item.unitCost) !== Number(item.originalUnitCost) ||
+            Number(item.retailPrice) !== Number(item.originalRetailPrice);
           const prodUpdate: Record<string, unknown> = {
             cost_price: Number(item.unitCost),
             updated_at: new Date().toISOString(),
@@ -908,7 +916,10 @@ export default function PurchasesPage() {
           if (item.retailPrice && item.retailPrice > 0) {
             prodUpdate.retail_price = Number(item.retailPrice);
           }
-          await supabase.from('products').update(prodUpdate).eq('id', item.productId);
+          const { error: prodErr } = await supabase.from('products').update(prodUpdate).eq('id', item.productId);
+          if (!prodErr && priceChanged) {
+            updatedPriceCount += 1;
+          }
         } catch (stockErr) {
           console.warn(`Stock update note for ${item.productId}:`, stockErr);
         }
@@ -916,7 +927,11 @@ export default function PurchasesPage() {
 
       setFeedback({
         type: 'success',
-        text: `GRN ${newGrnNumber} posted successfully! Stock levels updated in ${BRANCH_NAMES[effectiveBranch] || 'Branch'}.`,
+        text: `GRN ${newGrnNumber} posted successfully! Stock levels updated in ${BRANCH_NAMES[effectiveBranch] || 'Branch'}.${
+          updatedPriceCount > 0
+            ? ` ${updatedPriceCount} product price${updatedPriceCount === 1 ? '' : 's'} updated.`
+            : ''
+        }`,
       });
       // Direct local stock update for instantaneous reactivity
       setBranchStockMap((prev) => {
@@ -2168,94 +2183,144 @@ export default function PurchasesPage() {
                       const itemStock = branchStockMap[item.productId] ?? 0;
                       const itemAfter = itemStock + Number(item.receivedQuantity || 0);
                       const isHighlighted = lastAddedProductId === item.productId;
+                      const isSellingUpdated = Number(item.retailPrice) !== Number(item.originalRetailPrice);
+                      const isBuyingUpdated = Number(item.unitCost) !== Number(item.originalUnitCost);
+                      const isBelowCost = Number(item.retailPrice) < Number(item.unitCost);
                       return (
                         <div
                           key={idx}
-                          className={`p-2.5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 transition-colors ${
+                          className={`p-2.5 flex flex-col gap-2 transition-colors ${
                             isHighlighted ? 'bg-orange-50/70' : 'bg-white'
                           }`}
                         >
-                          <div className="min-w-0 flex-1">
-                            <div className="font-semibold text-slate-900 truncate">
-                              {item.productName}
-                            </div>
-                            <div className="text-[10px] text-slate-400 font-mono">
-                              SKU: {item.productSku} • Batch: {item.batchNumber} • Exp: {item.expiryDate}
-                            </div>
-                          </div>
-
-                          {/* Live Branch Stock Column */}
-                          <div className="text-right shrink-0 px-2">
-                            <div
-                              className={`text-[11px] font-bold ${
-                                itemStock > 5
-                                  ? 'text-emerald-700'
-                                  : itemStock > 0
-                                  ? 'text-amber-700'
-                                  : 'text-rose-600'
-                              }`}
-                            >
-                              Current: {itemStock}
-                            </div>
-                            <div className="text-[10px] text-slate-400 font-medium">
-                              → {itemAfter} after GRN
-                            </div>
-                          </div>
-
-                          {/* Editable Quantity Input */}
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            <span className="text-[10px] text-slate-500 font-semibold">Qty:</span>
-                            <input
-                              type="number"
-                              min="1"
-                              value={item.receivedQuantity}
-                              onChange={(e) => {
-                                const val = Math.max(1, parseInt(e.target.value, 10) || 1);
-                                setGrnItems((prev) =>
-                                  prev.map((row, rIdx) =>
-                                    rIdx === idx ? { ...row, receivedQuantity: val } : row
-                                  )
-                                );
-                              }}
-                              className="w-16 px-2 py-1 text-xs rounded-lg border border-slate-200 bg-slate-50 font-mono font-bold text-center focus:bg-white focus:outline-none focus:border-[#EA580C]"
-                            />
-                          </div>
-
-                          {isOwner && (
-                            <>
-                              <div className="flex items-center gap-1 shrink-0">
-                                <span className="text-[10px] text-slate-500 font-semibold">Cost:</span>
-                                <input
-                                  type="number"
-                                  min="0"
-                                  step="0.01"
-                                  value={item.unitCost}
-                                  onChange={(e) => {
-                                    const val = Math.max(0, parseFloat(e.target.value) || 0);
-                                    setGrnItems((prev) =>
-                                      prev.map((row, rIdx) =>
-                                        rIdx === idx ? { ...row, unitCost: val } : row
-                                      )
-                                    );
-                                  }}
-                                  className="w-20 px-2 py-1 text-xs rounded-lg border border-slate-200 bg-slate-50 font-mono font-bold text-purple-700 focus:bg-white focus:outline-none focus:border-[#EA580C]"
-                                />
+                          <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5">
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="font-semibold text-slate-900 truncate">
+                                  {item.productName}
+                                </span>
+                                {isSellingUpdated && (
+                                  <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                    Price Updated
+                                  </span>
+                                )}
                               </div>
+                              <div className="text-[10px] text-slate-400 font-mono">
+                                SKU: {item.productSku} • Batch: {item.batchNumber} • Exp: {item.expiryDate}
+                              </div>
+                            </div>
 
-                              <div className="font-mono font-bold text-slate-900 text-xs shrink-0 min-w-[72px] text-right">
+                            {/* Live Branch Stock Column */}
+                            <div className="text-right shrink-0 px-1">
+                              <div
+                                className={`text-[11px] font-bold ${
+                                  itemStock > 5
+                                    ? 'text-emerald-700'
+                                    : itemStock > 0
+                                    ? 'text-amber-700'
+                                    : 'text-rose-600'
+                                }`}
+                              >
+                                Current: {itemStock}
+                              </div>
+                              <div className="text-[10px] text-slate-400 font-medium">
+                                → {itemAfter} after GRN
+                              </div>
+                            </div>
+
+                            {/* Editable Quantity Input */}
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <span className="text-[10px] text-slate-500 font-semibold">Qty:</span>
+                              <input
+                                type="number"
+                                min="1"
+                                value={item.receivedQuantity}
+                                onChange={(e) => {
+                                  const val = Math.max(1, parseInt(e.target.value, 10) || 1);
+                                  setGrnItems((prev) =>
+                                    prev.map((row, rIdx) =>
+                                      rIdx === idx ? { ...row, receivedQuantity: val } : row
+                                    )
+                                  );
+                                }}
+                                className="w-16 px-2 py-1.5 text-xs rounded-lg border border-slate-200 bg-slate-50 font-mono font-bold text-center focus:bg-white focus:outline-none focus:border-[#EA580C]"
+                              />
+                            </div>
+
+                            {isOwner && (
+                              <div className="font-mono font-bold text-slate-900 text-xs shrink-0 min-w-[76px] text-right">
                                 {formatLkr(item.receivedQuantity * item.unitCost)}
                               </div>
-                            </>
-                          )}
+                            )}
 
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveGrnLine(idx)}
-                            className="text-rose-400 hover:text-rose-600 p-1 cursor-pointer"
-                            title="Remove item"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveGrnLine(idx)}
+                              className="text-rose-400 hover:text-rose-600 p-1 cursor-pointer shrink-0"
+                              title="Remove item"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+
+                          {/* Inline Buying Price (Unit Cost) & Selling Price (Retail Price) */}
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1.5 border-t border-slate-100">
+                            <label className="flex items-center justify-between gap-2 bg-slate-50/80 rounded-lg px-2.5 py-1.5 border border-slate-200/80">
+                              <span className="text-[11px] font-semibold text-slate-600 whitespace-nowrap">
+                                Buying Price (LKR)
+                                {isBuyingUpdated && (
+                                  <span className="ml-1 text-[10px] text-purple-600 font-bold">• Edited</span>
+                                )}
+                              </span>
+                              <input
+                                type="number"
+                                min="0"
+                                step="0.01"
+                                value={item.unitCost}
+                                onChange={(e) => {
+                                  const val = Math.max(0, parseFloat(e.target.value) || 0);
+                                  setGrnItems((prev) =>
+                                    prev.map((row, rIdx) =>
+                                      rIdx === idx ? { ...row, unitCost: val } : row
+                                    )
+                                  );
+                                }}
+                                className="w-24 px-2 py-1 text-xs rounded-md border border-slate-200 bg-white font-mono font-bold text-purple-700 text-right focus:outline-none focus:border-[#EA580C]"
+                              />
+                            </label>
+
+                            <label
+                              className={`flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 border ${
+                                isBelowCost
+                                  ? 'bg-amber-50 border-amber-300'
+                                  : 'bg-slate-50/80 border-slate-200/80'
+                              }`}
+                            >
+                              <span className="text-[11px] font-semibold text-slate-600 whitespace-nowrap">
+                                Selling Price (LKR)
+                                {isBelowCost && (
+                                  <span className="ml-1 text-[10px] text-amber-700 font-bold">• Below Cost</span>
+                                )}
+                              </span>
+                              <input
+                                type="number"
+                                min="0"
+                                step="0.01"
+                                value={item.retailPrice}
+                                onChange={(e) => {
+                                  const val = Math.max(0, parseFloat(e.target.value) || 0);
+                                  setGrnItems((prev) =>
+                                    prev.map((row, rIdx) =>
+                                      rIdx === idx ? { ...row, retailPrice: val } : row
+                                    )
+                                  );
+                                }}
+                                className={`w-24 px-2 py-1 text-xs rounded-md border bg-white font-mono font-bold text-right focus:outline-none focus:border-[#EA580C] ${
+                                  isBelowCost ? 'border-amber-400 text-amber-800' : 'border-slate-200 text-emerald-700'
+                                }`}
+                              />
+                            </label>
+                          </div>
                         </div>
                       );
                     })}
