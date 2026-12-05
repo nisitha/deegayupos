@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import Link from 'next/link';
+import { ExpiringStockWidget } from '../../components/dashboard/expiring-stock-widget';
 import {
   AlertTriangle,
   Sparkles,
@@ -165,6 +166,7 @@ export function StaffPersonalWorkspace() {
 
   return (
     <div className="space-y-6">
+      <ExpiringStockWidget isOwner={false} activeBranchId={selectedBranchId} />
       {/* 1. Header Banner */}
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 bg-white p-5 sm:p-6 rounded-2xl border border-slate-200/90 shadow-2xs">
         <div>

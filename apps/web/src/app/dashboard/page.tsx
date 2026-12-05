@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState, useCallback, useMemo, useTransition, useRef } from 'react';
 import Link from 'next/link';
+import { ExpiringStockWidget } from '../../components/dashboard/expiring-stock-widget';
 import {
   CheckCircle2,
   DollarSign,
@@ -4394,6 +4395,7 @@ export default function DashboardPage() {
           </div>
         </div>
       )}
+      <ExpiringStockWidget isOwner={true} />
     </MotionPageShell>
   );
 }

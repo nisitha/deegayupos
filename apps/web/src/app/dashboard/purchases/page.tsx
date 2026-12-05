@@ -925,6 +925,57 @@ export default function PurchasesPage() {
         }
       }
 
+      // 4. Immediate near-expiry alert check (<= 7 days) with deduplication
+      try {
+        const today = new Date();
+        const todayUtc = Date.UTC(today.getFullYear(), today.getMonth(), today.getDate());
+        const urgentItems = itemsToInsert.filter((_row, idx) => {
+          const expStr = grnItems[idx]?.expiryDate;
+          if (!expStr) return false;
+          const d = new Date(expStr);
+          const expUtc = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+          const daysLeft = Math.round((expUtc - todayUtc) / 86400000);
+          return daysLeft <= 7;
+        });
+
+        if (urgentItems.length > 0) {
+          const branchLabel = BRANCH_NAMES[effectiveBranch] || 'Branch';
+          for (const u of urgentItems) {
+            const expD = new Date(u.expiry_date || '');
+            const daysLeft = Math.round(
+              (Date.UTC(expD.getUTCFullYear(), expD.getUTCMonth(), expD.getUTCDate()) - todayUtc) / 86400000
+            );
+            const threshold = daysLeft < 0 ? 'expired' : '7_days';
+            await supabase.from('expiry_notification_logs').upsert(
+              {
+                grn_item_id: u.id,
+                branch_id: effectiveBranch,
+                threshold,
+                sent_at: new Date().toISOString(),
+              },
+              { onConflict: 'grn_item_id,threshold' }
+            );
+          }
+
+          if (
+            typeof window !== 'undefined' &&
+            'Notification' in window &&
+            Notification.permission === 'granted' &&
+            'serviceWorker' in navigator
+          ) {
+            const reg = await navigator.serviceWorker.ready;
+            await reg.showNotification(`Urgent Expiry Alert — ${branchLabel}`, {
+              body: `${urgentItems.length} item(s) received in ${newGrnNumber} expire within 7 days or are already expired.`,
+              icon: '/icon.svg',
+              tag: `grn-expiry-${newGrnId}`,
+              data: { url: '/dashboard/#expiring-stock-widget' },
+            });
+          }
+        }
+      } catch (expiryAlertErr) {
+        console.warn('Immediate expiry alert note:', expiryAlertErr);
+      }
+
       setFeedback({
         type: 'success',
         text: `GRN ${newGrnNumber} posted successfully! Stock levels updated in ${BRANCH_NAMES[effectiveBranch] || 'Branch'}.${
@@ -2263,10 +2314,10 @@ export default function PurchasesPage() {
                             </button>
                           </div>
 
-                          {/* Inline Buying Price (Unit Cost) & Selling Price (Retail Price) */}
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1.5 border-t border-slate-100">
-                            <label className="flex items-center justify-between gap-2 bg-slate-50/80 rounded-lg px-2.5 py-1.5 border border-slate-200/80">
-                              <span className="text-[11px] font-semibold text-slate-600 whitespace-nowrap">
+                          {/* Inline Buying Price (Unit Cost), Selling Price (Retail Price) & Expiry Date */}
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1.5 border-t border-slate-100">
+                            <label className="flex items-center justify-between gap-2 bg-yellow-50/60 rounded-lg px-2.5 py-1.5 border border-yellow-200">
+                              <span className="text-[11px] font-semibold text-slate-700 whitespace-nowrap">
                                 Buying Price (LKR)
                                 {isBuyingUpdated && (
                                   <span className="ml-1 text-[10px] text-purple-600 font-bold">• Edited</span>
@@ -2285,7 +2336,7 @@ export default function PurchasesPage() {
                                     )
                                   );
                                 }}
-                                className="w-24 px-2 py-1 text-xs rounded-md border border-slate-200 bg-white font-mono font-bold text-purple-700 text-right focus:outline-none focus:border-[#EA580C]"
+                                className="w-24 px-2 py-1 text-xs rounded-md border border-yellow-300 bg-yellow-50 font-mono font-bold text-purple-700 text-right focus:outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-200"
                               />
                             </label>
 
@@ -2293,10 +2344,10 @@ export default function PurchasesPage() {
                               className={`flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 border ${
                                 isBelowCost
                                   ? 'bg-amber-50 border-amber-300'
-                                  : 'bg-slate-50/80 border-slate-200/80'
+                                  : 'bg-yellow-50/60 border-yellow-200'
                               }`}
                             >
-                              <span className="text-[11px] font-semibold text-slate-600 whitespace-nowrap">
+                              <span className="text-[11px] font-semibold text-slate-700 whitespace-nowrap">
                                 Selling Price (LKR)
                                 {isBelowCost && (
                                   <span className="ml-1 text-[10px] text-amber-700 font-bold">• Below Cost</span>
@@ -2315,9 +2366,30 @@ export default function PurchasesPage() {
                                     )
                                   );
                                 }}
-                                className={`w-24 px-2 py-1 text-xs rounded-md border bg-white font-mono font-bold text-right focus:outline-none focus:border-[#EA580C] ${
-                                  isBelowCost ? 'border-amber-400 text-amber-800' : 'border-slate-200 text-emerald-700'
+                                className={`w-24 px-2 py-1 text-xs rounded-md border font-mono font-bold text-right focus:outline-none focus:ring-2 ${
+                                  isBelowCost
+                                    ? 'bg-amber-50 border-amber-400 text-amber-800 focus:border-amber-500 focus:ring-amber-200'
+                                    : 'bg-yellow-50 border-yellow-300 text-emerald-700 focus:border-amber-500 focus:ring-amber-200'
                                 }`}
+                              />
+                            </label>
+
+                            <label className="flex items-center justify-between gap-2 bg-yellow-50/60 rounded-lg px-2.5 py-1.5 border border-yellow-200">
+                              <span className="text-[11px] font-semibold text-slate-700 whitespace-nowrap">
+                                Expiry Date
+                              </span>
+                              <input
+                                type="date"
+                                value={item.expiryDate}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setGrnItems((prev) =>
+                                    prev.map((row, rIdx) =>
+                                      rIdx === idx ? { ...row, expiryDate: val } : row
+                                    )
+                                  );
+                                }}
+                                className="w-32 px-2 py-1 text-xs rounded-md border border-yellow-300 bg-yellow-50 font-mono font-semibold text-slate-800 focus:outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-200"
                               />
                             </label>
                           </div>

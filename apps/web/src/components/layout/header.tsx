@@ -6,7 +6,6 @@ import { usePathname, useRouter } from 'next/navigation';
 import {
   Search,
   Building2,
-  Bell,
   Store,
   ChevronDown,
   LogOut,
@@ -23,6 +22,7 @@ import { useTenantBranch } from '../../context/tenant-branch-context';
 import { BranchCreateModal } from '../branches/branch-create-modal';
 import { formatSriLankaHeaderClock } from '../../lib/date-utils';
 import { performAppLogout } from '../../lib/auth-utils';
+import { ExpiryAlertsBell } from './expiry-alerts-bell';
 
 export function Header() {
   const pathname = usePathname();
@@ -40,7 +40,6 @@ export function Header() {
     isOwner,
   } = useTenantBranch();
 
-  const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [profileDropdownOpen, setProfileDropdownOpen] = useState(false);
   const [branchDropdownOpen, setBranchDropdownOpen] = useState(false);
   const [branchModalOpen, setBranchModalOpen] = useState(false);
@@ -323,15 +322,13 @@ export function Header() {
             </div>
           )}
 
-          {/* Notification Bell */}
-          <button
-            onClick={() => setNotificationsOpen(!notificationsOpen)}
-            className="hidden sm:flex relative h-8 w-8 rounded-lg border border-slate-200/80 bg-white hover:bg-slate-50 items-center justify-center text-slate-500 hover:text-slate-800 transition-colors shrink-0"
-            title="Notifications"
-          >
-            <Bell className="w-4 h-4" />
-            <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[#005BD3]" />
-          </button>
+          {/* In-App Expiry Notification Bell & Push Subscription */}
+          <ExpiryAlertsBell
+            userId={user?.id}
+            role={user?.role}
+            isOwner={isOwner}
+            activeBranchId={selectedBranchId}
+          />
 
           {/* Interactive Cashier / User Profile Dropdown */}
           <div className="relative shrink-0" ref={profileRef}>
