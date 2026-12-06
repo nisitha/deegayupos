@@ -578,20 +578,21 @@ export default function PurchasesPage() {
     return matches.slice(0, 100);
   }, [catalogProducts, productSearchTerm]);
 
-  // Helper: Directly add a catalog product (or increment qty by +1 if already in GRN list)
+  // Helper: Directly add a catalog product (or increment qty by +1 and move to top if already in GRN list)
   const addProductToGrnList = useCallback(
     (product: CatalogProductItem, qtyToAdd = 1) => {
       setGrnItems((prev) => {
         const existingIndex = prev.findIndex((item) => item.productId === product.id);
         if (existingIndex >= 0) {
-          return prev.map((item, idx) =>
-            idx === existingIndex
-              ? { ...item, receivedQuantity: Number(item.receivedQuantity || 0) + qtyToAdd }
-              : item
-          );
+          const existing = prev[existingIndex]!;
+          const updated = {
+            ...existing,
+            receivedQuantity: Number(existing.receivedQuantity || 0) + qtyToAdd,
+          };
+          const others = prev.filter((_, idx) => idx !== existingIndex);
+          return [updated, ...others];
         }
         return [
-          ...prev,
           {
             productId: product.id,
             productName: product.name,
@@ -604,6 +605,7 @@ export default function PurchasesPage() {
             batchNumber: newBatch,
             expiryDate: newExpiry,
           },
+          ...prev,
         ];
       });
 
