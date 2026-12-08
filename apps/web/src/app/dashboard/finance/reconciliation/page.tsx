@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { supabase } from '../../../../lib/supabase';
 import {
   Banknote,
   Building2,
@@ -511,6 +512,73 @@ export default function CashReconciliationPage() {
     },
     [branches]
   );
+
+  const [editingBankedShiftId, setEditingBankedShiftId] = useState<string | null>(null);
+  const [editingBankedValue, setEditingBankedValue] = useState<string>('');
+  const [savingBankedShift, setSavingBankedShift] = useState<boolean>(false);
+
+  const handleSaveBankedAmount = async (sh: any) => {
+    const newBanked = Math.max(0, Math.round((parseFloat(editingBankedValue) || 0) * 100) / 100);
+    setSavingBankedShift(true);
+    try {
+      const shiftInflow =
+        (sh.opening_float || 0) + (sh.pos_cash_sales || 0) + (sh.modaka_total_amount || 0);
+      const newExpectedDrawer =
+        Math.round(
+          (shiftInflow - (sh.goods_purchased_paid || 0) - (sh.other_expenses || 0) - newBanked) *
+            100
+        ) / 100;
+      const countedDrawer = sh.counted_remaining_drawer_cash ?? sh.closing_drawer_float ?? 0;
+      const newVariance = Math.round((countedDrawer - newExpectedDrawer) * 100) / 100;
+      const newTallyStatus =
+        Math.abs(newVariance) < 0.01 ? 'balanced' : newVariance > 0 ? 'excess' : 'shortage';
+      const newSalaryDeduction = newVariance < 0 ? Math.abs(newVariance) : 0;
+      const newExtraIncome = newVariance > 0 ? newVariance : 0;
+
+      const correctionNote = `[Owner Correction: Banked Amount updated from LKR ${(sh.banked_amount || 0).toLocaleString('en-LK', { minimumFractionDigits: 2 })} to LKR ${newBanked.toLocaleString('en-LK', { minimumFractionDigits: 2 })} | Variance: LKR ${newVariance.toLocaleString('en-LK', { minimumFractionDigits: 2 })}]`;
+      const updatedNotes = sh.handover_notes
+        ? `${sh.handover_notes}\n${correctionNote}`
+        : correctionNote;
+
+      const { error } = await supabase
+        .from('cashier_shifts')
+        .update({
+          banked_amount: newBanked,
+          expected_remaining_drawer_cash: newExpectedDrawer,
+          cash_variance: newVariance,
+          tally_status: newTallyStatus,
+          salary_deduction_amount: newSalaryDeduction,
+          extra_income_amount: newExtraIncome,
+          handover_notes: updatedNotes,
+        })
+        .eq('id', sh.id);
+
+      if (error) throw error;
+
+      setWorksheetData((prev: any) => ({
+        ...prev,
+        shifts: (prev.shifts || []).map((row: any) =>
+          row.id === sh.id
+            ? {
+                ...row,
+                banked_amount: newBanked,
+                expected_remaining_drawer_cash: newExpectedDrawer,
+                cash_variance: newVariance,
+                tally_status: newTallyStatus,
+                salary_deduction_amount: newSalaryDeduction,
+                extra_income_amount: newExtraIncome,
+                handover_notes: updatedNotes,
+              }
+            : row
+        ),
+      }));
+      setEditingBankedShiftId(null);
+    } catch (err: any) {
+      alert(err?.message || 'Failed to update banked amount');
+    } finally {
+      setSavingBankedShift(false);
+    }
+  };
 
   // 5 Executive Shift Tally KPIs (calculated for the selected branch & date)
   const shiftTallyKPIs = useMemo(() => {
@@ -2266,9 +2334,52 @@ export default function CashReconciliationPage() {
                           </div>
                           <div className="flex items-center justify-between gap-2">
                             <span className="text-slate-400">Banked Amount:</span>
-                            <span className="font-mono font-bold text-indigo-300 whitespace-nowrap shrink-0 text-right">
-                              - LKR {(sh.banked_amount || 0).toLocaleString('en-LK', { minimumFractionDigits: 2 })}
-                            </span>
+                            {isOwner && sh.status === 'closed' && editingBankedShiftId === sh.id ? (
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="0.01"
+                                  value={editingBankedValue}
+                                  onChange={(e) => setEditingBankedValue(e.target.value)}
+                                  className="w-24 px-1.5 py-0.5 text-xs font-mono font-bold text-slate-900 bg-yellow-50 border border-yellow-300 rounded text-right focus:outline-none focus:border-amber-500"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={savingBankedShift}
+                                  onClick={() => handleSaveBankedAmount(sh)}
+                                  className="px-2 py-0.5 text-[10px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded cursor-pointer disabled:opacity-50"
+                                >
+                                  {savingBankedShift ? '...' : 'Save'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingBankedShiftId(null)}
+                                  className="px-1.5 py-0.5 text-[10px] font-semibold bg-slate-700 hover:bg-slate-600 text-slate-200 rounded cursor-pointer"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            ) : (
+                              <div className="flex items-center gap-2">
+                                <span className="font-mono font-bold text-indigo-300 whitespace-nowrap shrink-0 text-right">
+                                  - LKR {(sh.banked_amount || 0).toLocaleString('en-LK', { minimumFractionDigits: 2 })}
+                                </span>
+                                {isOwner && sh.status === 'closed' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingBankedShiftId(sh.id);
+                                      setEditingBankedValue(String(sh.banked_amount || 0));
+                                    }}
+                                    className="px-1.5 py-0.5 text-[10px] font-semibold bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 rounded cursor-pointer"
+                                    title="Edit Banked Amount"
+                                  >
+                                    Edit Banked Amount
+                                  </button>
+                                )}
+                              </div>
+                            )}
                           </div>
                           <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-800/50">
                             <span className="text-slate-400 truncate">System Expected Remaining Drawer:</span>
@@ -2459,18 +2570,18 @@ export default function CashReconciliationPage() {
                 </div>
 
                 <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs border-collapse">
-                    <thead>
-                      <tr className="bg-[#0F172A] border-b border-slate-800 text-[10px] text-white uppercase font-semibold tracking-wider">
-                        <th className="py-2 px-3">Date</th>
-                        <th className="py-2 px-3">Branch</th>
-                        <th className="py-2 px-2 text-center">Shift</th>
-                        <th className="py-2 px-3">Employee Name</th>
-                        <th className="py-2 px-3 text-right">Shortage (LKR)</th>
-                        <th className="py-2 px-3">Notes</th>
+                  <table className="deegayu-card-list deegayu-report-cards w-full text-left text-xs border-collapse" role="table">
+                    <thead role="rowgroup">
+                      <tr className="bg-[#0F172A] border-b border-slate-800 text-[10px] text-white uppercase font-semibold tracking-wider" role="row">
+                        <th className="py-2 px-3" role="columnheader">Date</th>
+                        <th className="py-2 px-3" role="columnheader">Branch</th>
+                        <th className="py-2 px-2 text-center" role="columnheader">Shift</th>
+                        <th className="py-2 px-3" role="columnheader">Employee Name</th>
+                        <th className="py-2 px-3 text-right" role="columnheader">Shortage (LKR)</th>
+                        <th className="py-2 px-3" role="columnheader">Notes</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-800/60 font-mono">
+                    <tbody className="divide-y divide-slate-800/60 font-mono" role="rowgroup">
                       {salaryDeductionsLog.length === 0 ? (
                         <tr>
                           <td colSpan={6} className="py-8 text-center text-slate-500 font-sans text-xs">
@@ -2479,19 +2590,19 @@ export default function CashReconciliationPage() {
                         </tr>
                       ) : (
                         salaryDeductionsLog.map((r) => (
-                          <tr key={r.id} className="hover:bg-slate-800/40 transition">
-                            <td className="py-2.5 px-3 text-slate-300 font-sans">{r.date}</td>
-                            <td className="py-2.5 px-3 text-slate-300 font-sans font-semibold">{r.branchName}</td>
-                            <td className="py-2.5 px-2 text-center">
+                          <tr key={r.id} className="hover:bg-slate-800/40 transition" role="row" data-phone-record="">
+                            <td className="py-2.5 px-3 text-slate-300 font-sans" role="cell" data-phone-field="">{r.date}</td>
+                            <td className="py-2.5 px-3 text-slate-300 font-sans font-semibold" role="cell" data-phone-field="Branch">{r.branchName}</td>
+                            <td className="py-2.5 px-2 text-center" role="cell" data-phone-field="Shift">
                               <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px] font-bold">
                                 {formatShiftLabel(r.shiftNumber, r.employeeName)}
                               </span>
                             </td>
-                            <td className="py-2.5 px-3 text-slate-200 font-sans font-bold">{r.employeeName}</td>
-                            <td className="py-2.5 px-3 text-right text-rose-400 font-black">
+                            <td className="py-2.5 px-3 text-slate-200 font-sans font-bold" role="cell" data-phone-field="Employee Name">{r.employeeName}</td>
+                            <td className="py-2.5 px-3 text-right text-rose-400 font-black" role="cell" data-phone-field="Shortage (LKR)">
                               -LKR {Number(r.amount).toLocaleString('en-LK', { minimumFractionDigits: 2 })}
                             </td>
-                            <td className="py-2.5 px-3 text-slate-400 text-[11px] font-sans truncate max-w-[150px]" title={r.notes}>
+                            <td className="py-2.5 px-3 text-slate-400 text-[11px] font-sans truncate max-w-[150px]" title={r.notes} role="cell" data-phone-field="Notes">
                               {r.notes}
                             </td>
                           </tr>
@@ -2537,18 +2648,18 @@ export default function CashReconciliationPage() {
                 </div>
 
                 <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs border-collapse">
-                    <thead>
-                      <tr className="bg-[#0F172A] border-b border-slate-800 text-[10px] text-white uppercase font-semibold tracking-wider">
-                        <th className="py-2 px-3">Date</th>
-                        <th className="py-2 px-3">Branch</th>
-                        <th className="py-2 px-2 text-center">Shift</th>
-                        <th className="py-2 px-3">Employee Name</th>
-                        <th className="py-2 px-3 text-right">Extra Income (LKR)</th>
-                        <th className="py-2 px-3">Notes</th>
+                  <table className="deegayu-card-list deegayu-report-cards w-full text-left text-xs border-collapse" role="table">
+                    <thead role="rowgroup">
+                      <tr className="bg-[#0F172A] border-b border-slate-800 text-[10px] text-white uppercase font-semibold tracking-wider" role="row">
+                        <th className="py-2 px-3" role="columnheader">Date</th>
+                        <th className="py-2 px-3" role="columnheader">Branch</th>
+                        <th className="py-2 px-2 text-center" role="columnheader">Shift</th>
+                        <th className="py-2 px-3" role="columnheader">Employee Name</th>
+                        <th className="py-2 px-3 text-right" role="columnheader">Extra Income (LKR)</th>
+                        <th className="py-2 px-3" role="columnheader">Notes</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-800/60 font-mono">
+                    <tbody className="divide-y divide-slate-800/60 font-mono" role="rowgroup">
                       {extraIncomeLog.length === 0 ? (
                         <tr>
                           <td colSpan={6} className="py-8 text-center text-slate-500 font-sans text-xs">
@@ -2557,19 +2668,19 @@ export default function CashReconciliationPage() {
                         </tr>
                       ) : (
                         extraIncomeLog.map((r) => (
-                          <tr key={r.id} className="hover:bg-slate-800/40 transition">
-                            <td className="py-2.5 px-3 text-slate-300 font-sans">{r.date}</td>
-                            <td className="py-2.5 px-3 text-slate-300 font-sans font-semibold">{r.branchName}</td>
-                            <td className="py-2.5 px-2 text-center">
+                          <tr key={r.id} className="hover:bg-slate-800/40 transition" role="row" data-phone-record="">
+                            <td className="py-2.5 px-3 text-slate-300 font-sans" role="cell" data-phone-field="">{r.date}</td>
+                            <td className="py-2.5 px-3 text-slate-300 font-sans font-semibold" role="cell" data-phone-field="Branch">{r.branchName}</td>
+                            <td className="py-2.5 px-2 text-center" role="cell" data-phone-field="Shift">
                               <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px] font-bold">
                                 {formatShiftLabel(r.shiftNumber, r.employeeName)}
                               </span>
                             </td>
-                            <td className="py-2.5 px-3 text-slate-200 font-sans font-bold">{r.employeeName}</td>
-                            <td className="py-2.5 px-3 text-right text-emerald-400 font-black">
+                            <td className="py-2.5 px-3 text-slate-200 font-sans font-bold" role="cell" data-phone-field="Employee Name">{r.employeeName}</td>
+                            <td className="py-2.5 px-3 text-right text-emerald-400 font-black" role="cell" data-phone-field="Extra Income (LKR)">
                               +LKR {Number(r.amount).toLocaleString('en-LK', { minimumFractionDigits: 2 })}
                             </td>
-                            <td className="py-2.5 px-3 text-slate-400 text-[11px] font-sans truncate max-w-[150px]" title={r.notes}>
+                            <td className="py-2.5 px-3 text-slate-400 text-[11px] font-sans truncate max-w-[150px]" title={r.notes} role="cell" data-phone-field="Notes">
                               {r.notes}
                             </td>
                           </tr>
@@ -2808,23 +2919,23 @@ export default function CashReconciliationPage() {
           {/* Multi-Branch Reconciliation Summary Table */}
           <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
             <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead className="bg-[#0F172A] text-white text-xs uppercase tracking-wider font-semibold border-b border-slate-800">
-                  <tr>
-                    <th className="py-3 px-4">Date</th>
-                    <th className="py-3 px-4">Branch</th>
-                    <th className="py-3 px-4">Submitted By</th>
-                    <th className="py-3 px-4 text-right">Float A</th>
-                    <th className="py-3 px-4 text-right">Expenses B</th>
-                    <th className="py-3 px-4 text-right">Drawer C</th>
-                    <th className="py-3 px-4 text-right font-bold text-emerald-400">Net Income D</th>
-                    <th className="py-3 px-4 text-right">System Sales</th>
-                    <th className="py-3 px-4 text-center">Variance</th>
-                    <th className="py-3 px-4 text-center">Status</th>
-                    <th className="py-3 px-4 text-right">Actions</th>
+              <table className="deegayu-card-list deegayu-report-cards w-full text-left text-sm" role="table">
+                <thead className="bg-[#0F172A] text-white text-xs uppercase tracking-wider font-semibold border-b border-slate-800" role="rowgroup">
+                  <tr role="row">
+                    <th className="py-3 px-4" role="columnheader">Date</th>
+                    <th className="py-3 px-4" role="columnheader">Branch</th>
+                    <th className="py-3 px-4" role="columnheader">Submitted By</th>
+                    <th className="py-3 px-4 text-right" role="columnheader">Float A</th>
+                    <th className="py-3 px-4 text-right" role="columnheader">Expenses B</th>
+                    <th className="py-3 px-4 text-right" role="columnheader">Drawer C</th>
+                    <th className="py-3 px-4 text-right font-bold text-emerald-400" role="columnheader">Net Income D</th>
+                    <th className="py-3 px-4 text-right" role="columnheader">System Sales</th>
+                    <th className="py-3 px-4 text-center" role="columnheader">Variance</th>
+                    <th className="py-3 px-4 text-center" role="columnheader">Status</th>
+                    <th className="py-3 px-4 text-right" role="columnheader">Actions</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-800/60">
+                <tbody className="divide-y divide-slate-800/60" role="rowgroup">
                   {consolidatedSummaries.length === 0 ? (
                     <tr>
                       <td colSpan={11} className="py-12 text-center text-slate-500 text-sm">
@@ -2833,32 +2944,32 @@ export default function CashReconciliationPage() {
                     </tr>
                   ) : (
                     consolidatedSummaries.map((row) => (
-                      <tr key={row.id} className="hover:bg-slate-800/30 transition">
-                        <td className="py-3 px-4 font-mono text-xs text-slate-200 font-bold whitespace-nowrap">
+                      <tr key={row.id} className="hover:bg-slate-800/30 transition" role="row" data-phone-record="">
+                        <td className="py-3 px-4 font-mono text-xs text-slate-200 font-bold whitespace-nowrap" role="cell" data-phone-field="">
                           {row.reconciliation_date}
                         </td>
-                        <td className="py-3 px-4 font-semibold text-slate-200 whitespace-nowrap">
+                        <td className="py-3 px-4 font-semibold text-slate-200 whitespace-nowrap" role="cell" data-phone-field="Branch">
                           {row.branch_name}
                         </td>
-                        <td className="py-3 px-4 text-xs text-slate-400 whitespace-nowrap">
+                        <td className="py-3 px-4 text-xs text-slate-400 whitespace-nowrap" role="cell" data-phone-field="Submitted By">
                           {row.submitter_name}
                         </td>
-                        <td className="py-3 px-4 text-right text-xs text-slate-400 font-mono">
+                        <td className="py-3 px-4 text-right text-xs text-slate-400 font-mono" role="cell" data-phone-field="Float A">
                           {row.opening_float_a.toLocaleString('en-LK', { minimumFractionDigits: 2 })}
                         </td>
-                        <td className="py-3 px-4 text-right text-xs text-slate-400 font-mono">
+                        <td className="py-3 px-4 text-right text-xs text-slate-400 font-mono" role="cell" data-phone-field="Expenses B">
                           {row.cash_expenses_b.toLocaleString('en-LK', { minimumFractionDigits: 2 })}
                         </td>
-                        <td className="py-3 px-4 text-right text-xs font-bold text-amber-400 font-mono">
+                        <td className="py-3 px-4 text-right text-xs font-bold text-amber-400 font-mono" role="cell" data-phone-field="Drawer C">
                           {row.physical_cash_c.toLocaleString('en-LK', { minimumFractionDigits: 2 })}
                         </td>
-                        <td className="py-3 px-4 text-right text-xs font-black text-emerald-400 font-mono">
+                        <td className="py-3 px-4 text-right text-xs font-black text-emerald-400 font-mono" role="cell" data-phone-field="Net Income D">
                           {row.actual_net_income_d.toLocaleString('en-LK', { minimumFractionDigits: 2 })}
                         </td>
-                        <td className="py-3 px-4 text-right text-xs text-slate-300 font-mono">
+                        <td className="py-3 px-4 text-right text-xs text-slate-300 font-mono" role="cell" data-phone-field="System Sales">
                           {row.system_cash_sales.toLocaleString('en-LK', { minimumFractionDigits: 2 })}
                         </td>
-                        <td className="py-3 px-4 text-center">
+                        <td className="py-3 px-4 text-center" role="cell" data-phone-field="Variance">
                           {row.status === 'balanced' ? (
                             <span className="font-mono text-xs text-emerald-400 font-semibold">0.00</span>
                           ) : row.status === 'shortage' ? (
@@ -2871,7 +2982,7 @@ export default function CashReconciliationPage() {
                             </span>
                           )}
                         </td>
-                        <td className="py-3 px-4 text-center">
+                        <td className="py-3 px-4 text-center" role="cell" data-phone-field="Status">
                           {row.status === 'balanced' && (
                             <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 uppercase">
                               Balanced
@@ -2888,7 +2999,7 @@ export default function CashReconciliationPage() {
                             </span>
                           )}
                         </td>
-                        <td className="py-3 px-4 text-right">
+                        <td className="py-3 px-4 text-right" role="cell" data-phone-field="Actions">
                           <button
                             onClick={() => setSelectedRecForDenoms(row)}
                             className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-amber-400 text-xs font-semibold border border-slate-700 transition"
@@ -3066,19 +3177,19 @@ export default function CashReconciliationPage() {
           {/* Bank Deposit Table */}
           <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
             <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead className="bg-[#0F172A] text-white text-xs uppercase tracking-wider font-semibold border-b border-slate-800">
-                  <tr>
-                    <th className="py-3 px-4">Date</th>
-                    <th className="py-3 px-4">Branch</th>
-                    <th className="py-3 px-4">Bank</th>
-                    <th className="py-3 px-4">Account Number & Name</th>
-                    <th className="py-3 px-4">Deposit Slip / Ref #</th>
-                    <th className="py-3 px-4">Deposited By</th>
-                    <th className="py-3 px-4 text-right">Amount (LKR)</th>
+              <table className="deegayu-card-list deegayu-report-cards w-full text-left text-sm" role="table">
+                <thead className="bg-[#0F172A] text-white text-xs uppercase tracking-wider font-semibold border-b border-slate-800" role="rowgroup">
+                  <tr role="row">
+                    <th className="py-3 px-4" role="columnheader">Date</th>
+                    <th className="py-3 px-4" role="columnheader">Branch</th>
+                    <th className="py-3 px-4" role="columnheader">Bank</th>
+                    <th className="py-3 px-4" role="columnheader">Account Number & Name</th>
+                    <th className="py-3 px-4" role="columnheader">Deposit Slip / Ref #</th>
+                    <th className="py-3 px-4" role="columnheader">Deposited By</th>
+                    <th className="py-3 px-4 text-right" role="columnheader">Amount (LKR)</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-800/60">
+                <tbody className="divide-y divide-slate-800/60" role="rowgroup">
                   {filteredBankDeposits.length === 0 ? (
                     <tr>
                       <td colSpan={7} className="py-12 text-center text-slate-500 text-sm">
@@ -3087,14 +3198,14 @@ export default function CashReconciliationPage() {
                     </tr>
                   ) : (
                     filteredBankDeposits.map((item) => (
-                      <tr key={item.id} className="hover:bg-slate-800/30 transition">
-                        <td className="py-3 px-4 font-mono text-xs text-slate-200 font-bold whitespace-nowrap">
+                      <tr key={item.id} className="hover:bg-slate-800/30 transition" role="row" data-phone-record="">
+                        <td className="py-3 px-4 font-mono text-xs text-slate-200 font-bold whitespace-nowrap" role="cell" data-phone-field="">
                           {item.reconciliation_date}
                         </td>
-                        <td className="py-3 px-4 font-semibold text-slate-200 whitespace-nowrap">
+                        <td className="py-3 px-4 font-semibold text-slate-200 whitespace-nowrap" role="cell" data-phone-field="Branch">
                           {item.branch_name}
                         </td>
-                        <td className="py-3 px-4 whitespace-nowrap">
+                        <td className="py-3 px-4 whitespace-nowrap" role="cell" data-phone-field="Bank">
                           <span
                             className={`px-2 py-0.5 rounded text-xs font-black ${
                               item.bank_name.toUpperCase().includes('BOC')
@@ -3107,17 +3218,17 @@ export default function CashReconciliationPage() {
                             {item.bank_name}
                           </span>
                         </td>
-                        <td className="py-3 px-4 text-xs">
+                        <td className="py-3 px-4 text-xs" role="cell" data-phone-field="Account Number & Name">
                           <div className="font-mono font-bold text-slate-200">{item.account_number}</div>
                           <div className="text-[11px] text-slate-400">{item.account_name}</div>
                         </td>
-                        <td className="py-3 px-4 text-xs font-mono text-amber-300">
+                        <td className="py-3 px-4 text-xs font-mono text-amber-300" role="cell" data-phone-field="Deposit Slip / Ref #">
                           {item.deposit_reference || 'N/A'}
                         </td>
-                        <td className="py-3 px-4 text-xs text-slate-400">
+                        <td className="py-3 px-4 text-xs text-slate-400" role="cell" data-phone-field="Deposited By">
                           {item.deposited_by || 'Branch Staff'}
                         </td>
-                        <td className="py-3 px-4 text-right font-black text-indigo-400 font-mono text-sm">
+                        <td className="py-3 px-4 text-right font-black text-indigo-400 font-mono text-sm" role="cell" data-phone-field="Amount (LKR)">
                           LKR {item.amount.toLocaleString('en-LK', { minimumFractionDigits: 2 })}
                         </td>
                       </tr>
@@ -3536,21 +3647,21 @@ export default function CashReconciliationPage() {
 
           <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
             <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead className="bg-[#0F172A] text-white text-xs uppercase tracking-wider font-semibold border-b border-slate-800">
-                  <tr>
-                    <th className="py-3 px-4">Date</th>
-                    <th className="py-3 px-4">Branch</th>
-                    <th className="py-3 px-4 text-right">System Sales</th>
-                    <th className="py-3 px-4 text-right">Cash Expenses (B)</th>
-                    <th className="py-3 px-4 text-right font-bold text-emerald-400">Net Income (D)</th>
-                    <th className="py-3 px-4 text-right font-bold text-indigo-400">Banked (E)</th>
-                    <th className="py-3 px-4 text-right font-bold text-purple-300">Closing Float (F)</th>
-                    <th className="py-3 px-4 text-center">Variance</th>
-                    <th className="py-3 px-4 text-center">Status</th>
+              <table className="deegayu-card-list deegayu-report-cards w-full text-left text-sm" role="table">
+                <thead className="bg-[#0F172A] text-white text-xs uppercase tracking-wider font-semibold border-b border-slate-800" role="rowgroup">
+                  <tr role="row">
+                    <th className="py-3 px-4" role="columnheader">Date</th>
+                    <th className="py-3 px-4" role="columnheader">Branch</th>
+                    <th className="py-3 px-4 text-right" role="columnheader">System Sales</th>
+                    <th className="py-3 px-4 text-right" role="columnheader">Cash Expenses (B)</th>
+                    <th className="py-3 px-4 text-right font-bold text-emerald-400" role="columnheader">Net Income (D)</th>
+                    <th className="py-3 px-4 text-right font-bold text-indigo-400" role="columnheader">Banked (E)</th>
+                    <th className="py-3 px-4 text-right font-bold text-purple-300" role="columnheader">Closing Float (F)</th>
+                    <th className="py-3 px-4 text-center" role="columnheader">Variance</th>
+                    <th className="py-3 px-4 text-center" role="columnheader">Status</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-800/60">
+                <tbody className="divide-y divide-slate-800/60" role="rowgroup">
                   {consolidatedLedger.length === 0 ? (
                     <tr>
                       <td colSpan={9} className="py-12 text-center text-slate-500 text-sm">
@@ -3559,29 +3670,29 @@ export default function CashReconciliationPage() {
                     </tr>
                   ) : (
                     consolidatedLedger.map((entry) => (
-                      <tr key={entry.id} className="hover:bg-slate-800/30 transition">
-                        <td className="py-3 px-4 font-mono text-xs text-slate-200 font-bold whitespace-nowrap">
+                      <tr key={entry.id} className="hover:bg-slate-800/30 transition" role="row" data-phone-record="">
+                        <td className="py-3 px-4 font-mono text-xs text-slate-200 font-bold whitespace-nowrap" role="cell" data-phone-field="">
                           {entry.entry_date}
                         </td>
-                        <td className="py-3 px-4 font-semibold text-slate-200 whitespace-nowrap">
+                        <td className="py-3 px-4 font-semibold text-slate-200 whitespace-nowrap" role="cell" data-phone-field="Branch">
                           {entry.branch_name}
                         </td>
-                        <td className="py-3 px-4 text-right text-xs text-slate-300 font-mono">
+                        <td className="py-3 px-4 text-right text-xs text-slate-300 font-mono" role="cell" data-phone-field="System Sales">
                           LKR {Number(entry.system_sales).toLocaleString('en-LK', { minimumFractionDigits: 2 })}
                         </td>
-                        <td className="py-3 px-4 text-right text-xs text-slate-400 font-mono">
+                        <td className="py-3 px-4 text-right text-xs text-slate-400 font-mono" role="cell" data-phone-field="Cash Expenses (B)">
                           LKR {Number(entry.cash_expenses).toLocaleString('en-LK', { minimumFractionDigits: 2 })}
                         </td>
-                        <td className="py-3 px-4 text-right text-xs font-black text-emerald-400 font-mono">
+                        <td className="py-3 px-4 text-right text-xs font-black text-emerald-400 font-mono" role="cell" data-phone-field="Net Income (D)">
                           LKR {Number(entry.actual_net_income).toLocaleString('en-LK', { minimumFractionDigits: 2 })}
                         </td>
-                        <td className="py-3 px-4 text-right text-xs font-black text-indigo-400 font-mono">
+                        <td className="py-3 px-4 text-right text-xs font-black text-indigo-400 font-mono" role="cell" data-phone-field="Banked (E)">
                           LKR {Number(entry.banked_amount).toLocaleString('en-LK', { minimumFractionDigits: 2 })}
                         </td>
-                        <td className="py-3 px-4 text-right text-xs font-black text-purple-300 font-mono">
+                        <td className="py-3 px-4 text-right text-xs font-black text-purple-300 font-mono" role="cell" data-phone-field="Closing Float (F)">
                           LKR {Number(entry.closing_cash).toLocaleString('en-LK', { minimumFractionDigits: 2 })}
                         </td>
-                        <td className="py-3 px-4 text-center">
+                        <td className="py-3 px-4 text-center" role="cell" data-phone-field="Variance">
                           {Math.abs(Number(entry.variance)) < 0.01 ? (
                             <span className="text-emerald-400 font-mono text-xs">0.00</span>
                           ) : Number(entry.variance) > 0 ? (
@@ -3594,7 +3705,7 @@ export default function CashReconciliationPage() {
                             </span>
                           )}
                         </td>
-                        <td className="py-3 px-4 text-center">
+                        <td className="py-3 px-4 text-center" role="cell" data-phone-field="Status">
                           <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-slate-800 text-slate-300">
                             {entry.status}
                           </span>
@@ -3895,32 +4006,32 @@ export default function CashReconciliationPage() {
                 </span>
               </div>
               <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead>
-                    <tr className="text-slate-400 border-b border-slate-800">
-                      <th className="py-2">Cashier Name</th>
-                      <th className="py-2 text-center">Settled Bills</th>
-                      <th className="py-2 text-right">Cash Sales (LKR)</th>
-                      <th className="py-2 text-right">Card Sales (LKR)</th>
-                      <th className="py-2 text-right">QR / Credit (LKR)</th>
-                      <th className="py-2 text-right">Total Billed (LKR)</th>
+                <table className="deegayu-card-list deegayu-report-cards w-full text-left text-xs" role="table">
+                  <thead role="rowgroup">
+                    <tr className="text-slate-400 border-b border-slate-800" role="row">
+                      <th className="py-2" role="columnheader">Cashier Name</th>
+                      <th className="py-2 text-center" role="columnheader">Settled Bills</th>
+                      <th className="py-2 text-right" role="columnheader">Cash Sales (LKR)</th>
+                      <th className="py-2 text-right" role="columnheader">Card Sales (LKR)</th>
+                      <th className="py-2 text-right" role="columnheader">QR / Credit (LKR)</th>
+                      <th className="py-2 text-right" role="columnheader">Total Billed (LKR)</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-800/60">
+                  <tbody className="divide-y divide-slate-800/60" role="rowgroup">
                     {worksheetData.cashierBreakdown.map((c) => (
-                      <tr key={c.cashier_id} className="hover:bg-slate-800/40 transition">
-                        <td className="py-2.5 font-bold text-slate-200">{c.cashier_name}</td>
-                        <td className="py-2.5 text-center text-slate-300 font-mono">{c.bill_count}</td>
-                        <td className="py-2.5 text-right font-bold text-amber-400 font-mono">
+                      <tr key={c.cashier_id} className="hover:bg-slate-800/40 transition" role="row" data-phone-record="">
+                        <td className="py-2.5 font-bold text-slate-200" role="cell" data-phone-field="">{c.cashier_name}</td>
+                        <td className="py-2.5 text-center text-slate-300 font-mono" role="cell" data-phone-field="Settled Bills">{c.bill_count}</td>
+                        <td className="py-2.5 text-right font-bold text-amber-400 font-mono" role="cell" data-phone-field="Cash Sales (LKR)">
                           {c.cash_sales.toLocaleString('en-LK', { minimumFractionDigits: 2 })}
                         </td>
-                        <td className="py-2.5 text-right text-blue-400 font-mono">
+                        <td className="py-2.5 text-right text-blue-400 font-mono" role="cell" data-phone-field="Card Sales (LKR)">
                           {(c.card_sales || 0).toLocaleString('en-LK', { minimumFractionDigits: 2 })}
                         </td>
-                        <td className="py-2.5 text-right text-indigo-400 font-mono">
+                        <td className="py-2.5 text-right text-indigo-400 font-mono" role="cell" data-phone-field="QR / Credit (LKR)">
                           {((c.qr_sales || 0) + (c.credit_sales || 0)).toLocaleString('en-LK', { minimumFractionDigits: 2 })}
                         </td>
-                        <td className="py-2.5 text-right font-black text-slate-100 font-mono">
+                        <td className="py-2.5 text-right font-black text-slate-100 font-mono" role="cell" data-phone-field="Total Billed (LKR)">
                           {(c.total_sales || c.cash_sales).toLocaleString('en-LK', { minimumFractionDigits: 2 })}
                         </td>
                       </tr>
@@ -4411,24 +4522,24 @@ export default function CashReconciliationPage() {
                 </div>
 
                 <div className="overflow-x-auto">
-                  <table className="w-full text-left text-sm">
-                    <thead>
-                      <tr className="text-slate-400 text-xs border-b border-slate-800 pb-2">
-                        <th className="py-2">Denomination</th>
-                        <th className="py-2 text-center">Type</th>
-                        <th className="py-2 text-center w-28">Count</th>
-                        <th className="py-2 text-right">Subtotal (LKR)</th>
+                  <table className="deegayu-card-list deegayu-report-cards w-full text-left text-sm" role="table">
+                    <thead role="rowgroup">
+                      <tr className="text-slate-400 text-xs border-b border-slate-800 pb-2" role="row">
+                        <th className="py-2" role="columnheader">Denomination</th>
+                        <th className="py-2 text-center" role="columnheader">Type</th>
+                        <th className="py-2 text-center w-28" role="columnheader">Count</th>
+                        <th className="py-2 text-right" role="columnheader">Subtotal (LKR)</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-800/60">
+                    <tbody className="divide-y divide-slate-800/60" role="rowgroup">
                       {SRI_LANKA_DENOMINATIONS.map((denom) => {
                         const count = denominations[denom] || 0;
                         const subtotal = denom * count;
                         const isNote = denom >= 20;
 
                         return (
-                          <tr key={denom} className="hover:bg-slate-800/30 transition">
-                            <td className="py-2.5 font-bold">
+                          <tr key={denom} className="hover:bg-slate-800/30 transition" role="row" data-phone-record="">
+                            <td className="py-2.5 font-bold" role="cell" data-phone-field="">
                               <span
                                 className={`inline-block px-2.5 py-0.5 rounded text-xs font-black ${
                                   denom === 5000
@@ -4449,10 +4560,10 @@ export default function CashReconciliationPage() {
                                 Rs. {denom.toLocaleString()}
                               </span>
                             </td>
-                            <td className="py-2.5 text-center text-xs text-slate-400">
+                            <td className="py-2.5 text-center text-xs text-slate-400" role="cell" data-phone-field="Type">
                               {isNote ? 'Note' : 'Coin'}
                             </td>
-                            <td className="py-2.5 text-center">
+                            <td className="py-2.5 text-center" role="cell" data-phone-field="Count">
                               <input
                                 type="number"
                                 min="0"
@@ -4462,7 +4573,7 @@ export default function CashReconciliationPage() {
                                 className="w-24 bg-slate-950 border border-slate-700 focus:border-amber-500 rounded px-2.5 py-1 text-center font-bold text-slate-100 outline-none transition"
                               />
                             </td>
-                            <td className="py-2.5 text-right font-semibold text-slate-200">
+                            <td className="py-2.5 text-right font-semibold text-slate-200" role="cell" data-phone-field="Subtotal (LKR)">
                               {subtotal.toLocaleString('en-LK', { minimumFractionDigits: 2 })}
                             </td>
                           </tr>
@@ -4763,33 +4874,33 @@ export default function CashReconciliationPage() {
 
             {/* Denomination Notes & Coins Grid */}
             <div className="border border-slate-800 rounded-xl overflow-hidden">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-[#0F172A] text-white uppercase tracking-wider font-semibold border-b border-slate-800">
-                  <tr>
-                    <th className="py-2.5 px-3">Denomination</th>
-                    <th className="py-2.5 px-3 text-center">Type</th>
-                    <th className="py-2.5 px-3 text-center">Count</th>
-                    <th className="py-2.5 px-3 text-right">Subtotal (LKR)</th>
+              <table className="deegayu-card-list deegayu-report-cards w-full text-left text-xs" role="table">
+                <thead className="bg-[#0F172A] text-white uppercase tracking-wider font-semibold border-b border-slate-800" role="rowgroup">
+                  <tr role="row">
+                    <th className="py-2.5 px-3" role="columnheader">Denomination</th>
+                    <th className="py-2.5 px-3 text-center" role="columnheader">Type</th>
+                    <th className="py-2.5 px-3 text-center" role="columnheader">Count</th>
+                    <th className="py-2.5 px-3 text-right" role="columnheader">Subtotal (LKR)</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-800/60">
+                <tbody className="divide-y divide-slate-800/60" role="rowgroup">
                   {SRI_LANKA_DENOMINATIONS.map((d) => {
                     const count = Number((selectedRecForDenoms.denominations as any)[d]) || 0;
                     const subtotal = d * count;
                     const isNote = d >= 20;
 
                     return (
-                      <tr key={d} className="hover:bg-slate-800/30">
-                        <td className="py-2 px-3 font-bold text-slate-200">
+                      <tr key={d} className="hover:bg-slate-800/30" role="row" data-phone-record="">
+                        <td className="py-2 px-3 font-bold text-slate-200" role="cell" data-phone-field="">
                           Rs. {d.toLocaleString()}
                         </td>
-                        <td className="py-2 px-3 text-center text-slate-400">
+                        <td className="py-2 px-3 text-center text-slate-400" role="cell" data-phone-field="Type">
                           {isNote ? 'Note' : 'Coin'}
                         </td>
-                        <td className="py-2 px-3 text-center font-mono font-bold text-slate-300">
+                        <td className="py-2 px-3 text-center font-mono font-bold text-slate-300" role="cell" data-phone-field="Count">
                           {count}
                         </td>
-                        <td className="py-2 px-3 text-right font-mono text-slate-200 font-semibold">
+                        <td className="py-2 px-3 text-right font-mono text-slate-200 font-semibold" role="cell" data-phone-field="Subtotal (LKR)">
                           {subtotal.toLocaleString('en-LK', { minimumFractionDigits: 2 })}
                         </td>
                       </tr>
@@ -5187,37 +5298,37 @@ export default function CashReconciliationPage() {
         {shiftTallyKPIs.filteredShifts.length > 0 && (
           <div className="border rounded mb-4 overflow-hidden text-xs">
             <div className="bg-gray-100 font-bold px-3 py-1.5 border-b">SHIFT HANDOVER LEDGER ({shiftTallyKPIs.filteredShifts.length} SHIFTS)</div>
-            <table className="w-full text-left border-collapse text-[11px]">
-              <thead>
-                <tr className="border-b bg-gray-50">
-                  <th className="p-1.5">Date</th>
-                  <th className="p-1.5">Branch</th>
-                  <th className="p-1.5">Shift</th>
-                  <th className="p-1.5">Cashier</th>
-                  <th className="p-1.5 text-right">Inflow (LKR)</th>
-                  <th className="p-1.5 text-right">Paid Out (LKR)</th>
-                  <th className="p-1.5 text-right">Banked (LKR)</th>
-                  <th className="p-1.5 text-right">Counted Drawer</th>
-                  <th className="p-1.5 text-right">Variance</th>
+            <table className="deegayu-card-list deegayu-report-cards w-full text-left border-collapse text-[11px]" role="table">
+              <thead role="rowgroup">
+                <tr className="border-b bg-gray-50" role="row">
+                  <th className="p-1.5" role="columnheader">Date</th>
+                  <th className="p-1.5" role="columnheader">Branch</th>
+                  <th className="p-1.5" role="columnheader">Shift</th>
+                  <th className="p-1.5" role="columnheader">Cashier</th>
+                  <th className="p-1.5 text-right" role="columnheader">Inflow (LKR)</th>
+                  <th className="p-1.5 text-right" role="columnheader">Paid Out (LKR)</th>
+                  <th className="p-1.5 text-right" role="columnheader">Banked (LKR)</th>
+                  <th className="p-1.5 text-right" role="columnheader">Counted Drawer</th>
+                  <th className="p-1.5 text-right" role="columnheader">Variance</th>
                 </tr>
               </thead>
-              <tbody className="divide-y font-mono">
+              <tbody className="divide-y font-mono" role="rowgroup">
                 {shiftTallyKPIs.filteredShifts.map((sh) => {
                   const inflow = (sh.opening_float || 0) + (sh.pos_cash_sales || 0) + (sh.modaka_total_amount || 0);
                   const paid = (sh.goods_purchased_paid || 0) + (sh.other_expenses || 0);
                   const counted = sh.counted_remaining_drawer_cash || sh.counted_drawer_cash || 0;
                   const variance = sh.cash_variance !== undefined ? sh.cash_variance : 0;
                   return (
-                    <tr key={sh.id}>
-                      <td className="p-1.5 font-sans">{sh.shift_date}</td>
-                      <td className="p-1.5 font-sans">{sh.branch_name}</td>
-                      <td className="p-1.5 font-sans font-bold">{formatShiftLabel(sh.shift_number, sh.cashier_name)}</td>
-                      <td className="p-1.5 font-sans">{sh.cashier_name}</td>
-                      <td className="p-1.5 text-right">{inflow.toFixed(2)}</td>
-                      <td className="p-1.5 text-right">{paid.toFixed(2)}</td>
-                      <td className="p-1.5 text-right">{(sh.banked_amount || 0).toFixed(2)}</td>
-                      <td className="p-1.5 text-right">{counted.toFixed(2)}</td>
-                      <td className="p-1.5 text-right font-bold">
+                    <tr key={sh.id} role="row" data-phone-record="">
+                      <td className="p-1.5 font-sans" role="cell" data-phone-field="">{sh.shift_date}</td>
+                      <td className="p-1.5 font-sans" role="cell" data-phone-field="Branch">{sh.branch_name}</td>
+                      <td className="p-1.5 font-sans font-bold" role="cell" data-phone-field="Shift">{formatShiftLabel(sh.shift_number, sh.cashier_name)}</td>
+                      <td className="p-1.5 font-sans" role="cell" data-phone-field="Cashier">{sh.cashier_name}</td>
+                      <td className="p-1.5 text-right" role="cell" data-phone-field="Inflow (LKR)">{inflow.toFixed(2)}</td>
+                      <td className="p-1.5 text-right" role="cell" data-phone-field="Paid Out (LKR)">{paid.toFixed(2)}</td>
+                      <td className="p-1.5 text-right" role="cell" data-phone-field="Banked (LKR)">{(sh.banked_amount || 0).toFixed(2)}</td>
+                      <td className="p-1.5 text-right" role="cell" data-phone-field="Counted Drawer">{counted.toFixed(2)}</td>
+                      <td className="p-1.5 text-right font-bold" role="cell" data-phone-field="Variance">
                         {variance < -0.01 ? `-${Math.abs(variance).toFixed(2)}` : variance > 0.01 ? `+${variance.toFixed(2)}` : '0.00'}
                       </td>
                     </tr>
