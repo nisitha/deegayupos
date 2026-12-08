@@ -502,7 +502,7 @@ export const transfersApi = {
   }): Promise<{ success: boolean; data: StockTransfer[]; error?: string }> => {
     try {
       // 1. Fetch transfers, users, stock levels, and products concurrently
-      const [transfersRes, usersRes, stockRes, prodRes] = await Promise.all([
+      const [transfersRes, usersRes, stockRes] = await Promise.all([
         supabase
           .from('stock_transfers')
           .select('id, tenant_id, source_warehouse_id, target_warehouse_id, requested_by_id, status, tracking_number, notes, dispatched_at, received_at, created_at, updated_at')
@@ -513,10 +513,6 @@ export const transfersApi = {
           .from('stock_levels')
           .select('product_id, warehouse_id, quantity_on_hand')
           .in('warehouse_id', ACTIVE_WAREHOUSE_IDS)
-          .limit(10000),
-        supabase
-          .from('products')
-          .select('id, name, sku, barcode, retail_price')
           .limit(10000),
       ]);
 
@@ -549,14 +545,33 @@ export const transfersApi = {
         if (res.data) rawItems.push(...res.data);
       });
 
-      // 3. Build lookups
+      // 3. Fetch exact products referenced by these transfer items (avoids 1,000-row PostgREST cap)
+      const uniqueProductIds = Array.from(
+        new Set(rawItems.map((it: any) => it.product_id).filter(Boolean))
+      );
+      const prodPromises: Promise<any>[] = [];
+      for (let i = 0; i < uniqueProductIds.length; i += 500) {
+        const chunk = uniqueProductIds.slice(i, i + 500);
+        prodPromises.push(
+          Promise.resolve(
+            supabase
+              .from('products')
+              .select('id, name, sku, barcode, retail_price')
+              .in('id', chunk)
+          )
+        );
+      }
+      const prodResponses = await Promise.all(prodPromises);
+      const productMap = new Map<string, any>();
+      prodResponses.forEach((res) => {
+        (res.data || []).forEach((p: any) => productMap.set(p.id, p));
+      });
+
+      // 4. Build lookups
       const userMap = new Map<string, string>();
       (usersRes.data || []).forEach((u: any) => {
         userMap.set(u.id, u.full_name || 'Staff Member');
       });
-
-      const productMap = new Map<string, any>();
-      (prodRes.data || []).forEach((p: any) => productMap.set(p.id, p));
 
       const stockLookup = new Map<string, number>();
       (stockRes.data || []).forEach((sl: any) => {
