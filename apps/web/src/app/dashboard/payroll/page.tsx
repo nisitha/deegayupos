@@ -42,6 +42,8 @@ import {
   type PayrollRunItemDto,
 } from '../../../lib/payroll-api';
 import { PaySlipA4Modal } from '../../../components/payroll/pay-slip-a4-modal';
+import { PayslipPrintModal, type PayslipPrintData } from '../../../components/payroll/payslip-print-modal';
+import { exportPayrollCsv } from '../../../lib/payroll/payrollEngine';
 import {
   MotionPageShell,
   MotionStaggerGrid,
@@ -122,6 +124,8 @@ function PayrollHubContent() {
   const [isCsvModalOpen, setIsCsvModalOpen] = useState(false);
   const [isHolidayModalOpen, setIsHolidayModalOpen] = useState(false);
   const [editingProfile, setEditingProfile] = useState<EmployeeSalaryProfileDto | null>(null);
+
+  const [printModalData, setPrintModalData] = useState<PayslipPrintData | null>(null);
 
   // Part 2: Monthly Run & A4 Pay Slip States
   const [generatingRun, setGeneratingRun] = useState(false);
@@ -956,40 +960,40 @@ function PayrollHubContent() {
                   </div>
                 ) : (
                   <div className="overflow-x-auto">
-                    <table className="w-full text-left text-xs">
-                      <thead className="bg-[#0F172A] text-white border-b border-slate-800 uppercase text-[10px] tracking-wider font-semibold">
-                        <tr>
-                          <th className="py-3 px-4">Date</th>
-                          <th className="py-3 px-4">Employee</th>
-                          <th className="py-3 px-4">Branch</th>
-                          <th className="py-3 px-4">Shift</th>
-                          <th className="py-3 px-4">Shortage Amount</th>
-                          <th className="py-3 px-4">Status</th>
-                          <th className="py-3 px-4">Remarks</th>
-                          <th className="py-3 px-4 text-right">Owner Actions</th>
+                    <table className="deegayu-card-list deegayu-report-cards w-full text-left text-xs" role="table">
+                      <thead className="bg-[#0F172A] text-white border-b border-slate-800 uppercase text-[10px] tracking-wider font-semibold" role="rowgroup">
+                        <tr role="row">
+                          <th className="py-3 px-4" role="columnheader">Date</th>
+                          <th className="py-3 px-4" role="columnheader">Employee</th>
+                          <th className="py-3 px-4" role="columnheader">Branch</th>
+                          <th className="py-3 px-4" role="columnheader">Shift</th>
+                          <th className="py-3 px-4" role="columnheader">Shortage Amount</th>
+                          <th className="py-3 px-4" role="columnheader">Status</th>
+                          <th className="py-3 px-4" role="columnheader">Remarks</th>
+                          <th className="py-3 px-4 text-right" role="columnheader">Owner Actions</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-slate-800/60 font-medium">
+                      <tbody className="divide-y divide-slate-800/60 font-medium" role="rowgroup">
                         {filteredShortages.map((item) => (
-                          <tr key={item.id} className="hover:bg-slate-800/40 transition">
-                            <td className="py-3.5 px-4 font-mono text-slate-300 whitespace-nowrap">
+                          <tr key={item.id} className="hover:bg-slate-800/40 transition" role="row" data-phone-record="">
+                            <td className="py-3.5 px-4 font-mono text-slate-300 whitespace-nowrap" role="cell" data-phone-field="">
                               {item.adjustment_date}
                             </td>
-                            <td className="py-3.5 px-4 font-bold text-white whitespace-nowrap">
+                            <td className="py-3.5 px-4 font-bold text-white whitespace-nowrap" role="cell" data-phone-field="Employee">
                               {item.employee_name}
                             </td>
-                            <td className="py-3.5 px-4 text-slate-300 whitespace-nowrap">
+                            <td className="py-3.5 px-4 text-slate-300 whitespace-nowrap" role="cell" data-phone-field="Branch">
                               {item.branch_name}
                             </td>
-                            <td className="py-3.5 px-4 whitespace-nowrap">
+                            <td className="py-3.5 px-4 whitespace-nowrap" role="cell" data-phone-field="Shift">
                               <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-800 border border-slate-700 text-slate-300 font-mono">
                                 Shift {item.shift_number === 1 ? 'A' : 'B'}
                               </span>
                             </td>
-                            <td className="py-3.5 px-4 font-mono font-bold text-rose-400 whitespace-nowrap">
+                            <td className="py-3.5 px-4 font-mono font-bold text-rose-400 whitespace-nowrap" role="cell" data-phone-field="Shortage Amount">
                               {formatLKR(item.amount)}
                             </td>
-                            <td className="py-3.5 px-4 whitespace-nowrap">
+                            <td className="py-3.5 px-4 whitespace-nowrap" role="cell" data-phone-field="Status">
                               <span
                                 className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider ${
                                   item.status === 'pending'
@@ -1004,10 +1008,10 @@ function PayrollHubContent() {
                                 {item.status}
                               </span>
                             </td>
-                            <td className="py-3.5 px-4 text-slate-400 text-[11px] max-w-xs truncate">
+                            <td className="py-3.5 px-4 text-slate-400 text-[11px] max-w-xs truncate" role="cell" data-phone-field="Remarks">
                               {item.notes || 'End-of-shift drawer count variance'}
                             </td>
-                            <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                            <td className="py-3.5 px-4 text-right whitespace-nowrap" role="cell" data-phone-field="Owner Actions">
                               <div className="flex items-center justify-end gap-1.5">
                                 {item.status !== 'pending' && (
                                   <button
@@ -1066,37 +1070,37 @@ function PayrollHubContent() {
                   </div>
                 ) : (
                   <div className="overflow-x-auto">
-                    <table className="w-full text-left text-xs">
-                      <thead className="bg-[#0F172A] text-white border-b border-slate-800 uppercase text-[10px] tracking-wider font-semibold">
-                        <tr>
-                          <th className="py-3 px-4">Date</th>
-                          <th className="py-3 px-4">Employee</th>
-                          <th className="py-3 px-4">Branch</th>
-                          <th className="py-3 px-4">Advance Amount</th>
-                          <th className="py-3 px-4">Reason / Purpose</th>
-                          <th className="py-3 px-4">Status</th>
-                          <th className="py-3 px-4 text-right">Actions</th>
+                    <table className="deegayu-card-list deegayu-report-cards w-full text-left text-xs" role="table">
+                      <thead className="bg-[#0F172A] text-white border-b border-slate-800 uppercase text-[10px] tracking-wider font-semibold" role="rowgroup">
+                        <tr role="row">
+                          <th className="py-3 px-4" role="columnheader">Date</th>
+                          <th className="py-3 px-4" role="columnheader">Employee</th>
+                          <th className="py-3 px-4" role="columnheader">Branch</th>
+                          <th className="py-3 px-4" role="columnheader">Advance Amount</th>
+                          <th className="py-3 px-4" role="columnheader">Reason / Purpose</th>
+                          <th className="py-3 px-4" role="columnheader">Status</th>
+                          <th className="py-3 px-4 text-right" role="columnheader">Actions</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-slate-800/60 font-medium">
+                      <tbody className="divide-y divide-slate-800/60 font-medium" role="rowgroup">
                         {advances.map((adv) => (
-                          <tr key={adv.id} className="hover:bg-slate-800/40 transition">
-                            <td className="py-3.5 px-4 font-mono text-slate-300 whitespace-nowrap">
+                          <tr key={adv.id} className="hover:bg-slate-800/40 transition" role="row" data-phone-record="">
+                            <td className="py-3.5 px-4 font-mono text-slate-300 whitespace-nowrap" role="cell" data-phone-field="">
                               {adv.advance_date}
                             </td>
-                            <td className="py-3.5 px-4 font-bold text-white whitespace-nowrap">
+                            <td className="py-3.5 px-4 font-bold text-white whitespace-nowrap" role="cell" data-phone-field="Employee">
                               {adv.full_name} <span className="text-slate-500 text-[10px]">({adv.employee_code})</span>
                             </td>
-                            <td className="py-3.5 px-4 text-slate-300 whitespace-nowrap">
+                            <td className="py-3.5 px-4 text-slate-300 whitespace-nowrap" role="cell" data-phone-field="Branch">
                               {adv.branch_name}
                             </td>
-                            <td className="py-3.5 px-4 font-mono font-bold text-indigo-400 whitespace-nowrap">
+                            <td className="py-3.5 px-4 font-mono font-bold text-indigo-400 whitespace-nowrap" role="cell" data-phone-field="Advance Amount">
                               {formatLKR(adv.amount)}
                             </td>
-                            <td className="py-3.5 px-4 text-slate-400 text-[11px]">
+                            <td className="py-3.5 px-4 text-slate-400 text-[11px]" role="cell" data-phone-field="Reason / Purpose">
                               {adv.reason || 'Personal advance'}
                             </td>
-                            <td className="py-3.5 px-4 whitespace-nowrap">
+                            <td className="py-3.5 px-4 whitespace-nowrap" role="cell" data-phone-field="Status">
                               <span
                                 className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider ${
                                   adv.status === 'pending'
@@ -1107,7 +1111,7 @@ function PayrollHubContent() {
                                 {adv.status}
                               </span>
                             </td>
-                            <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                            <td className="py-3.5 px-4 text-right whitespace-nowrap" role="cell" data-phone-field="Actions">
                               {adv.status === 'pending' ? (
                                 <button
                                   onClick={async () => {
@@ -1264,19 +1268,19 @@ function PayrollHubContent() {
                 </div>
 
                 <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead className="bg-[#0F172A] text-white border-b border-slate-800 uppercase text-[10px] tracking-wider font-semibold">
-                      <tr>
-                        <th className="py-2.5 px-4">Employee</th>
-                        <th className="py-2.5 px-4">Branch</th>
-                        <th className="py-2.5 px-4">Days Worked</th>
-                        <th className="py-2.5 px-4">Normal OT (1.5x hrs)</th>
-                        <th className="py-2.5 px-4">Double OT (2.0x hrs)</th>
-                        <th className="py-2.5 px-4">No-Pay Days</th>
-                        <th className="py-2.5 px-4 text-right">Est. OT Payout (LKR)</th>
+                  <table className="deegayu-card-list deegayu-report-cards w-full text-left text-xs" role="table">
+                    <thead className="bg-[#0F172A] text-white border-b border-slate-800 uppercase text-[10px] tracking-wider font-semibold" role="rowgroup">
+                      <tr role="row">
+                        <th className="py-2.5 px-4" role="columnheader">Employee</th>
+                        <th className="py-2.5 px-4" role="columnheader">Branch</th>
+                        <th className="py-2.5 px-4" role="columnheader">Days Worked</th>
+                        <th className="py-2.5 px-4" role="columnheader">Normal OT (1.5x hrs)</th>
+                        <th className="py-2.5 px-4" role="columnheader">Double OT (2.0x hrs)</th>
+                        <th className="py-2.5 px-4" role="columnheader">No-Pay Days</th>
+                        <th className="py-2.5 px-4 text-right" role="columnheader">Est. OT Payout (LKR)</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-800/60">
+                    <tbody className="divide-y divide-slate-800/60" role="rowgroup">
                       {salaryProfiles.map((prof) => {
                         const row = monthlyOtGrid[prof.user_id] || {
                           daysWorked: 0,
@@ -1289,17 +1293,17 @@ function PayrollHubContent() {
                           Math.round((row.normalOt * hourlyBase * 1.5 + row.doubleOt * hourlyBase * 2.0) * 100) / 100;
 
                         return (
-                          <tr key={prof.id} className="hover:bg-slate-800/40">
-                            <td className="py-2.5 px-4 whitespace-nowrap">
+                          <tr key={prof.id} className="hover:bg-slate-800/40" role="row" data-phone-record="">
+                            <td className="py-2.5 px-4 whitespace-nowrap" role="cell" data-phone-field="">
                               <div className="font-bold text-white">{prof.full_name}</div>
                               <div className="text-[10px] text-slate-400 font-mono">
                                 {prof.employee_code} • Basic: {formatLKR(prof.basic_salary)}
                               </div>
                             </td>
-                            <td className="py-2.5 px-4 text-slate-300 whitespace-nowrap">
+                            <td className="py-2.5 px-4 text-slate-300 whitespace-nowrap" role="cell" data-phone-field="Branch">
                               {prof.branch_name || 'Alawwa'}
                             </td>
-                            <td className="py-2.5 px-4">
+                            <td className="py-2.5 px-4" role="cell" data-phone-field="Days Worked">
                               <input
                                 type="number"
                                 min="0"
@@ -1314,7 +1318,7 @@ function PayrollHubContent() {
                                 className="w-20 px-2 py-1 rounded-lg bg-slate-950 border border-slate-700 text-white font-mono text-xs"
                               />
                             </td>
-                            <td className="py-2.5 px-4">
+                            <td className="py-2.5 px-4" role="cell" data-phone-field="Normal OT (1.5x hrs)">
                               <input
                                 type="number"
                                 min="0"
@@ -1329,7 +1333,7 @@ function PayrollHubContent() {
                                 className="w-20 px-2 py-1 rounded-lg bg-slate-950 border border-slate-700 text-amber-300 font-mono text-xs"
                               />
                             </td>
-                            <td className="py-2.5 px-4">
+                            <td className="py-2.5 px-4" role="cell" data-phone-field="Double OT (2.0x hrs)">
                               <input
                                 type="number"
                                 min="0"
@@ -1344,7 +1348,7 @@ function PayrollHubContent() {
                                 className="w-20 px-2 py-1 rounded-lg bg-slate-950 border border-slate-700 text-rose-300 font-mono text-xs"
                               />
                             </td>
-                            <td className="py-2.5 px-4">
+                            <td className="py-2.5 px-4" role="cell" data-phone-field="No-Pay Days">
                               <input
                                 type="number"
                                 min="0"
@@ -1359,7 +1363,7 @@ function PayrollHubContent() {
                                 className="w-20 px-2 py-1 rounded-lg bg-slate-950 border border-slate-700 text-slate-300 font-mono text-xs"
                               />
                             </td>
-                            <td className="py-2.5 px-4 text-right font-mono font-bold text-emerald-400 whitespace-nowrap">
+                            <td className="py-2.5 px-4 text-right font-mono font-bold text-emerald-400 whitespace-nowrap" role="cell" data-phone-field="Est. OT Payout (LKR)">
                               {formatLKR(otPayout)}
                             </td>
                           </tr>
@@ -1390,33 +1394,33 @@ function PayrollHubContent() {
                   </div>
                 ) : (
                   <div className="overflow-x-auto">
-                    <table className="w-full text-left text-xs">
-                      <thead className="bg-[#0F172A] text-white border-b border-slate-800 uppercase text-[10px] tracking-wider font-semibold">
-                        <tr>
-                          <th className="py-3 px-4">Work Date</th>
-                          <th className="py-3 px-4">Employee</th>
-                          <th className="py-3 px-4">Branch</th>
-                          <th className="py-3 px-4">Status</th>
-                          <th className="py-3 px-4">Clock In</th>
-                          <th className="py-3 px-4">Clock Out</th>
-                          <th className="py-3 px-4">Normal OT (1.5x)</th>
-                          <th className="py-3 px-4">Double OT (2.0x)</th>
-                          <th className="py-3 px-4">Holiday / Day Type</th>
+                    <table className="deegayu-card-list deegayu-report-cards w-full text-left text-xs" role="table">
+                      <thead className="bg-[#0F172A] text-white border-b border-slate-800 uppercase text-[10px] tracking-wider font-semibold" role="rowgroup">
+                        <tr role="row">
+                          <th className="py-3 px-4" role="columnheader">Work Date</th>
+                          <th className="py-3 px-4" role="columnheader">Employee</th>
+                          <th className="py-3 px-4" role="columnheader">Branch</th>
+                          <th className="py-3 px-4" role="columnheader">Status</th>
+                          <th className="py-3 px-4" role="columnheader">Clock In</th>
+                          <th className="py-3 px-4" role="columnheader">Clock Out</th>
+                          <th className="py-3 px-4" role="columnheader">Normal OT (1.5x)</th>
+                          <th className="py-3 px-4" role="columnheader">Double OT (2.0x)</th>
+                          <th className="py-3 px-4" role="columnheader">Holiday / Day Type</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-slate-800/60 font-medium">
+                      <tbody className="divide-y divide-slate-800/60 font-medium" role="rowgroup">
                         {attendanceLogs.map((log) => (
-                          <tr key={log.id} className="hover:bg-slate-800/40 transition">
-                            <td className="py-3.5 px-4 font-mono text-slate-300 whitespace-nowrap">
+                          <tr key={log.id} className="hover:bg-slate-800/40 transition" role="row" data-phone-record="">
+                            <td className="py-3.5 px-4 font-mono text-slate-300 whitespace-nowrap" role="cell" data-phone-field="">
                               {log.work_date}
                             </td>
-                            <td className="py-3.5 px-4 font-bold text-white whitespace-nowrap">
+                            <td className="py-3.5 px-4 font-bold text-white whitespace-nowrap" role="cell" data-phone-field="Employee">
                               {log.full_name} <span className="text-slate-500 text-[10px]">({log.employee_code})</span>
                             </td>
-                            <td className="py-3.5 px-4 text-slate-300 whitespace-nowrap">
+                            <td className="py-3.5 px-4 text-slate-300 whitespace-nowrap" role="cell" data-phone-field="Branch">
                               {log.branch_name}
                             </td>
-                            <td className="py-3.5 px-4 whitespace-nowrap">
+                            <td className="py-3.5 px-4 whitespace-nowrap" role="cell" data-phone-field="Status">
                               <span
                                 className={`px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wider ${
                                   log.status === 'present'
@@ -1429,19 +1433,19 @@ function PayrollHubContent() {
                                 {log.status}
                               </span>
                             </td>
-                            <td className="py-3.5 px-4 font-mono text-slate-300">
+                            <td className="py-3.5 px-4 font-mono text-slate-300" role="cell" data-phone-field="Clock In">
                               {log.clock_in || '--:--'}
                             </td>
-                            <td className="py-3.5 px-4 font-mono text-slate-300">
+                            <td className="py-3.5 px-4 font-mono text-slate-300" role="cell" data-phone-field="Clock Out">
                               {log.clock_out || '--:--'}
                             </td>
-                            <td className="py-3.5 px-4 font-mono font-bold text-indigo-400">
+                            <td className="py-3.5 px-4 font-mono font-bold text-indigo-400" role="cell" data-phone-field="Normal OT (1.5x)">
                               {log.normal_ot_hours > 0 ? `${log.normal_ot_hours.toFixed(2)}h` : '-'}
                             </td>
-                            <td className="py-3.5 px-4 font-mono font-bold text-amber-400">
+                            <td className="py-3.5 px-4 font-mono font-bold text-amber-400" role="cell" data-phone-field="Double OT (2.0x)">
                               {log.double_ot_hours > 0 ? `${log.double_ot_hours.toFixed(2)}h` : '-'}
                             </td>
-                            <td className="py-3.5 px-4">
+                            <td className="py-3.5 px-4" role="cell" data-phone-field="Holiday / Day Type">
                               {log.is_double_ot_day ? (
                                 <span className="px-2 py-0.5 rounded bg-rose-500/10 text-rose-400 border border-rose-500/20 text-[10px] font-bold">
                                   Poya / Special Holiday (2.0x)
@@ -1479,54 +1483,54 @@ function PayrollHubContent() {
                 </div>
 
                 <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead className="bg-[#0F172A] text-white border-b border-slate-800 uppercase text-[10px] tracking-wider font-semibold">
-                      <tr>
-                        <th className="py-3 px-4">Code</th>
-                        <th className="py-3 px-4">Staff Member</th>
-                        <th className="py-3 px-4">Assigned Branch</th>
-                        <th className="py-3 px-4">Designation</th>
-                        <th className="py-3 px-4">Basic Salary</th>
-                        <th className="py-3 px-4">Fixed Allowance</th>
-                        <th className="py-3 px-4">Attendance Bonus</th>
-                        <th className="py-3 px-4">Normal OT Rate</th>
-                        <th className="py-3 px-4">Double OT Rate</th>
-                        <th className="py-3 px-4">EPF (8%/12%)</th>
-                        <th className="py-3 px-4 text-right">Actions</th>
+                  <table className="deegayu-card-list deegayu-report-cards w-full text-left text-xs" role="table">
+                    <thead className="bg-[#0F172A] text-white border-b border-slate-800 uppercase text-[10px] tracking-wider font-semibold" role="rowgroup">
+                      <tr role="row">
+                        <th className="py-3 px-4" role="columnheader">Code</th>
+                        <th className="py-3 px-4" role="columnheader">Staff Member</th>
+                        <th className="py-3 px-4" role="columnheader">Assigned Branch</th>
+                        <th className="py-3 px-4" role="columnheader">Designation</th>
+                        <th className="py-3 px-4" role="columnheader">Basic Salary</th>
+                        <th className="py-3 px-4" role="columnheader">Fixed Allowance</th>
+                        <th className="py-3 px-4" role="columnheader">Attendance Bonus</th>
+                        <th className="py-3 px-4" role="columnheader">Normal OT Rate</th>
+                        <th className="py-3 px-4" role="columnheader">Double OT Rate</th>
+                        <th className="py-3 px-4" role="columnheader">EPF (8%/12%)</th>
+                        <th className="py-3 px-4 text-right" role="columnheader">Actions</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-800/60 font-medium">
+                    <tbody className="divide-y divide-slate-800/60 font-medium" role="rowgroup">
                       {salaryProfiles.map((p) => (
-                        <tr key={p.id} className="hover:bg-slate-800/40 transition">
-                          <td className="py-3.5 px-4 font-mono font-bold text-indigo-400 whitespace-nowrap">
+                        <tr key={p.id} className="hover:bg-slate-800/40 transition" role="row" data-phone-record="">
+                          <td className="py-3.5 px-4 font-mono font-bold text-indigo-400 whitespace-nowrap" role="cell" data-phone-field="">
                             {p.employee_code}
                           </td>
-                          <td className="py-3.5 px-4 whitespace-nowrap">
+                          <td className="py-3.5 px-4 whitespace-nowrap" role="cell" data-phone-field="Staff Member">
                             <div className="font-bold text-white">{p.full_name}</div>
                             <div className="text-[10px] text-slate-500 font-mono">{p.email}</div>
                           </td>
-                          <td className="py-3.5 px-4 text-slate-300 whitespace-nowrap">
+                          <td className="py-3.5 px-4 text-slate-300 whitespace-nowrap" role="cell" data-phone-field="Assigned Branch">
                             {p.branch_name}
                           </td>
-                          <td className="py-3.5 px-4 text-slate-300 whitespace-nowrap">
+                          <td className="py-3.5 px-4 text-slate-300 whitespace-nowrap" role="cell" data-phone-field="Designation">
                             {p.designation}
                           </td>
-                          <td className="py-3.5 px-4 font-mono font-bold text-white whitespace-nowrap">
+                          <td className="py-3.5 px-4 font-mono font-bold text-white whitespace-nowrap" role="cell" data-phone-field="Basic Salary">
                             {formatLKR(p.basic_salary)}
                           </td>
-                          <td className="py-3.5 px-4 font-mono text-slate-300 whitespace-nowrap">
+                          <td className="py-3.5 px-4 font-mono text-slate-300 whitespace-nowrap" role="cell" data-phone-field="Fixed Allowance">
                             {formatLKR(p.fixed_allowance)}
                           </td>
-                          <td className="py-3.5 px-4 font-mono text-slate-300 whitespace-nowrap">
+                          <td className="py-3.5 px-4 font-mono text-slate-300 whitespace-nowrap" role="cell" data-phone-field="Attendance Bonus">
                             {formatLKR(p.attendance_bonus)}
                           </td>
-                          <td className="py-3.5 px-4 font-mono text-indigo-300 whitespace-nowrap">
+                          <td className="py-3.5 px-4 font-mono text-indigo-300 whitespace-nowrap" role="cell" data-phone-field="Normal OT Rate">
                             {formatLKR(p.computed_normal_ot_rate)}/hr
                           </td>
-                          <td className="py-3.5 px-4 font-mono text-amber-300 whitespace-nowrap">
+                          <td className="py-3.5 px-4 font-mono text-amber-300 whitespace-nowrap" role="cell" data-phone-field="Double OT Rate">
                             {formatLKR(p.computed_double_ot_rate)}/hr
                           </td>
-                          <td className="py-3.5 px-4 whitespace-nowrap">
+                          <td className="py-3.5 px-4 whitespace-nowrap" role="cell" data-phone-field="EPF (8%/12%)">
                             <span
                               className={`px-2 py-0.5 rounded text-[10px] font-bold ${
                                 p.epf_eligible
@@ -1537,7 +1541,7 @@ function PayrollHubContent() {
                               {p.epf_eligible ? 'Eligible' : 'Exempt'}
                             </span>
                           </td>
-                          <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                          <td className="py-3.5 px-4 text-right whitespace-nowrap" role="cell" data-phone-field="Actions">
                             <button
                               onClick={() => setEditingProfile({ ...p })}
                               className="px-3 py-1 bg-indigo-600/20 hover:bg-indigo-600/40 text-indigo-300 border border-indigo-600/30 rounded-lg text-xs font-bold transition cursor-pointer"
@@ -1613,6 +1617,52 @@ function PayrollHubContent() {
                         </>
                       )}
                     </button>
+
+                    {/* Export Safe CSV */}
+                    {currentRun && currentRun.items.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const headers = [
+                            'Employee',
+                            'Branch',
+                            'Days',
+                            'Basic Salary',
+                            'Fixed Allowance',
+                            'Attendance Bonus',
+                            'OT Pay',
+                            'Gross Pay',
+                            'EPF 8%',
+                            'Shortages',
+                            'Net Pay',
+                          ];
+                          const rows = currentRun.items.map((it: any) => [
+                            it.employeeName || it.full_name || 'Staff',
+                            it.branchName || 'Branch',
+                            it.presentDays ?? it.present_days ?? 0,
+                            it.basicSalary ?? it.basic_salary ?? 0,
+                            it.fixedAllowance ?? it.fixed_allowance ?? 0,
+                            it.attendanceBonus ?? it.attendance_bonus ?? 0,
+                            (it.normalOtPay ?? it.normal_ot_pay ?? 0) + (it.doubleOtPay ?? it.double_ot_pay ?? 0),
+                            it.grossPay ?? it.gross_pay ?? 0,
+                            it.epfEmployee8 ?? it.epf_employee_8 ?? 0,
+                            it.shortageDeductionTotal ?? it.shortage_deduction_total ?? 0,
+                            it.netPay ?? it.net_pay ?? 0,
+                          ]);
+                          const csv = exportPayrollCsv(headers, rows);
+                          const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
+                          const url = URL.createObjectURL(blob);
+                          const a = document.createElement('a');
+                          a.href = url;
+                          a.download = `deegayu-payroll-${selectedMonth}.csv`;
+                          a.click();
+                          URL.revokeObjectURL(url);
+                        }}
+                        className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-slate-700 text-xs font-bold rounded-xl transition cursor-pointer flex items-center gap-2 shadow-sm"
+                      >
+                        <span>Export Safe CSV</span>
+                      </button>
+                    )}
 
                     {/* Print All A4 Pay Slips */}
                     {currentRun && currentRun.items.length > 0 && (
@@ -1764,35 +1814,35 @@ function PayrollHubContent() {
                   </div>
 
                   <div className="overflow-x-auto">
-                    <table className="w-full text-left text-xs">
-                      <thead className="bg-[#0F172A] text-white uppercase text-[10px] font-semibold tracking-wider border-b border-slate-800">
-                        <tr>
-                          <th className="py-3 px-4">Employee</th>
-                          <th className="py-3 px-4">Branch</th>
-                          <th className="py-3 px-4">Attendance</th>
-                          <th className="py-3 px-4">Base + Allowances</th>
-                          <th className="py-3 px-4">Overtime (1.5x / 2.0x)</th>
-                          <th className="py-3 px-4">Gross Earnings</th>
-                          <th className="py-3 px-4">EPF (8%)</th>
-                          <th className="py-3 px-4">Advances</th>
-                          <th className="py-3 px-4">Cashier Shortages</th>
-                          <th className="py-3 px-4">Other Deductions</th>
-                          <th className="py-3 px-4">Total Deductions</th>
-                          <th className="py-3 px-4">Net Salary Payable</th>
-                          <th className="py-3 px-4">Bank Remittance</th>
-                          <th className="py-3 px-4 text-right">Pay Slip</th>
+                    <table className="deegayu-card-list deegayu-report-cards w-full text-left text-xs" role="table">
+                      <thead className="bg-[#0F172A] text-white uppercase text-[10px] font-semibold tracking-wider border-b border-slate-800" role="rowgroup">
+                        <tr role="row">
+                          <th className="py-3 px-4" role="columnheader">Employee</th>
+                          <th className="py-3 px-4" role="columnheader">Branch</th>
+                          <th className="py-3 px-4" role="columnheader">Attendance</th>
+                          <th className="py-3 px-4" role="columnheader">Base + Allowances</th>
+                          <th className="py-3 px-4" role="columnheader">Overtime (1.5x / 2.0x)</th>
+                          <th className="py-3 px-4" role="columnheader">Gross Earnings</th>
+                          <th className="py-3 px-4" role="columnheader">EPF (8%)</th>
+                          <th className="py-3 px-4" role="columnheader">Advances</th>
+                          <th className="py-3 px-4" role="columnheader">Cashier Shortages</th>
+                          <th className="py-3 px-4" role="columnheader">Other Deductions</th>
+                          <th className="py-3 px-4" role="columnheader">Total Deductions</th>
+                          <th className="py-3 px-4" role="columnheader">Net Salary Payable</th>
+                          <th className="py-3 px-4" role="columnheader">Bank Remittance</th>
+                          <th className="py-3 px-4 text-right" role="columnheader">Pay Slip</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-slate-800/60 font-medium">
+                      <tbody className="divide-y divide-slate-800/60 font-medium" role="rowgroup">
                         {currentRun.items.map((emp) => {
                           const shortageList = Array.isArray(emp.shortage_items_json)
                             ? emp.shortage_items_json
                             : [];
 
                           return (
-                            <tr key={emp.id} className="hover:bg-slate-800/40 transition">
+                            <tr key={emp.id} className="hover:bg-slate-800/40 transition" role="row" data-phone-record="">
                               {/* Employee */}
-                              <td className="py-3.5 px-4 whitespace-nowrap">
+                              <td className="py-3.5 px-4 whitespace-nowrap" role="cell" data-phone-field="">
                                 <div className="font-bold text-white">{emp.full_name}</div>
                                 <div className="text-[10px] text-slate-500 font-mono">
                                   {emp.employee_code} • {emp.designation || 'Staff'}
@@ -1800,12 +1850,12 @@ function PayrollHubContent() {
                               </td>
 
                               {/* Branch */}
-                              <td className="py-3.5 px-4 text-slate-300 whitespace-nowrap">
+                              <td className="py-3.5 px-4 text-slate-300 whitespace-nowrap" role="cell" data-phone-field="Branch">
                                 {emp.branch_name || 'Main Store'}
                               </td>
 
                               {/* Attendance */}
-                              <td className="py-3.5 px-4 whitespace-nowrap">
+                              <td className="py-3.5 px-4 whitespace-nowrap" role="cell" data-phone-field="Attendance">
                                 <span className="font-mono text-slate-200">
                                   {emp.present_days}d
                                 </span>
@@ -1817,7 +1867,7 @@ function PayrollHubContent() {
                               </td>
 
                               {/* Base + Allowances */}
-                              <td className="py-3.5 px-4 whitespace-nowrap font-mono text-slate-300">
+                              <td className="py-3.5 px-4 whitespace-nowrap font-mono text-slate-300" role="cell" data-phone-field="Base + Allowances">
                                 <div>{formatLKR(emp.basic_salary)}</div>
                                 {(emp.fixed_allowance + emp.attendance_bonus) > 0 && (
                                   <div className="text-[10px] text-emerald-400">
@@ -1827,7 +1877,7 @@ function PayrollHubContent() {
                               </td>
 
                               {/* Overtime (1.5x / 2.0x) */}
-                              <td className="py-3.5 px-4 whitespace-nowrap font-mono">
+                              <td className="py-3.5 px-4 whitespace-nowrap font-mono" role="cell" data-phone-field="Overtime (1.5x / 2.0x)">
                                 <div className="font-bold text-amber-400">
                                   {formatLKR(emp.normal_ot_pay + emp.double_ot_pay)}
                                 </div>
@@ -1837,19 +1887,19 @@ function PayrollHubContent() {
                               </td>
 
                               {/* Gross Earnings */}
-                              <td className="py-3.5 px-4 whitespace-nowrap">
+                              <td className="py-3.5 px-4 whitespace-nowrap" role="cell" data-phone-field="Gross Earnings">
                                 <div className="font-mono font-bold text-white">
                                   {formatLKR(emp.gross_pay)}
                                 </div>
                               </td>
 
                               {/* EPF 8% */}
-                              <td className="py-3.5 px-4 font-mono text-slate-300 whitespace-nowrap">
+                              <td className="py-3.5 px-4 font-mono text-slate-300 whitespace-nowrap" role="cell" data-phone-field="EPF (8%)">
                                 {formatLKR(emp.epf_employee_8)}
                               </td>
 
                               {/* Salary Advances */}
-                              <td className="py-3.5 px-4 font-mono text-slate-300 whitespace-nowrap">
+                              <td className="py-3.5 px-4 font-mono text-slate-300 whitespace-nowrap" role="cell" data-phone-field="Advances">
                                 {emp.salary_advance_deduction > 0 ? (
                                   <span className="text-amber-300 font-bold">
                                     {formatLKR(emp.salary_advance_deduction)}
@@ -1860,7 +1910,7 @@ function PayrollHubContent() {
                               </td>
 
                               {/* Cashier Shortages */}
-                              <td className="py-3.5 px-4 whitespace-nowrap">
+                              <td className="py-3.5 px-4 whitespace-nowrap" role="cell" data-phone-field="Cashier Shortages">
                                 {emp.shortage_deduction_total > 0 ? (
                                   <div>
                                     <span className="font-mono font-bold text-rose-400">
@@ -1882,7 +1932,7 @@ function PayrollHubContent() {
                               </td>
 
                               {/* Other Deductions (Inline Editable) */}
-                              <td className="py-3.5 px-4 whitespace-nowrap">
+                              <td className="py-3.5 px-4 whitespace-nowrap" role="cell" data-phone-field="Other Deductions">
                                 {editingOtherDeductionItemId === emp.id ? (
                                   <div className="flex items-center gap-1.5">
                                     <input
@@ -1929,19 +1979,19 @@ function PayrollHubContent() {
                               </td>
 
                               {/* Total Deductions */}
-                              <td className="py-3.5 px-4 font-mono font-bold text-rose-400 whitespace-nowrap">
+                              <td className="py-3.5 px-4 font-mono font-bold text-rose-400 whitespace-nowrap" role="cell" data-phone-field="Total Deductions">
                                 {formatLKR(emp.total_deductions)}
                               </td>
 
                               {/* Net Salary Payable */}
-                              <td className="py-3.5 px-4 whitespace-nowrap">
+                              <td className="py-3.5 px-4 whitespace-nowrap" role="cell" data-phone-field="Net Salary Payable">
                                 <span className="font-mono text-sm font-black text-emerald-400">
                                   {formatLKR(emp.net_pay)}
                                 </span>
                               </td>
 
                               {/* Bank Remittance */}
-                              <td className="py-3.5 px-4 text-[11px] whitespace-nowrap">
+                              <td className="py-3.5 px-4 text-[11px] whitespace-nowrap" role="cell" data-phone-field="Bank Remittance">
                                 {emp.bank_name ? (
                                   <div>
                                     <span className="font-semibold text-slate-200 block">{emp.bank_name}</span>
@@ -1955,18 +2005,53 @@ function PayrollHubContent() {
                               </td>
 
                               {/* Actions: View / Print Individual Slip */}
-                              <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                                <button
-                                  onClick={() => {
-                                    setSelectedPaySlipItem(emp);
-                                    setIsPaySlipModalOpen(true);
-                                  }}
-                                  className="px-3 py-1.5 bg-indigo-600/20 hover:bg-indigo-600/40 text-indigo-300 border border-indigo-600/30 rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ml-auto"
-                                  title="View & Print A4 Pay Slip"
-                                >
-                                  <Eye className="w-3.5 h-3.5" />
-                                  <span>Pay Slip</span>
-                                </button>
+                              <td className="py-3.5 px-4 text-right whitespace-nowrap" role="cell" data-phone-field="Pay Slip">
+                                <div className="flex items-center justify-end gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setPrintModalData({
+                                        employeeName: (emp as any).employeeName || (emp as any).full_name || 'Staff',
+                                        branchName: (emp as any).branchName || 'Deegayu Branch',
+                                        payPeriod: selectedMonth,
+                                        approvedDays: Number((emp as any).presentDays ?? (emp as any).present_days ?? 0),
+                                        regularHours: Number((emp as any).presentDays ?? (emp as any).present_days ?? 0) * 8,
+                                        otHours: Number((emp as any).normalOtHours ?? (emp as any).normal_ot_hours ?? 0),
+                                        doubleOtHours: Number((emp as any).doubleOtHours ?? (emp as any).double_ot_hours ?? 0),
+                                        basicSalary: Number((emp as any).basicSalary ?? (emp as any).basic_salary ?? 0),
+                                        fixedAllowance: Number((emp as any).fixedAllowance ?? (emp as any).fixed_allowance ?? 0),
+                                        attendanceBonus: Number((emp as any).attendanceBonus ?? (emp as any).attendance_bonus ?? 0),
+                                        otPay: Number((emp as any).normalOtPay ?? (emp as any).normal_ot_pay ?? 0),
+                                        doubleOtPay: Number((emp as any).doubleOtPay ?? (emp as any).double_ot_pay ?? 0),
+                                        grossPay: Number((emp as any).grossPay ?? (emp as any).gross_pay ?? 0),
+                                        epfEmployee8: Number((emp as any).epfEmployee8 ?? (emp as any).epf_employee_8 ?? 0),
+                                        posShortageDeduction: Number((emp as any).shortageDeductionTotal ?? (emp as any).shortage_deduction_total ?? 0),
+                                        salaryAdvanceDeduction: Number((emp as any).salaryAdvanceDeduction ?? (emp as any).salary_advance_deduction ?? 0),
+                                        otherDeductions: Number((emp as any).otherDeductions ?? (emp as any).other_deductions ?? 0),
+                                        totalDeductions: Number((emp as any).totalDeductions ?? (emp as any).total_deductions ?? 0),
+                                        netPay: Number((emp as any).netPay ?? (emp as any).net_pay ?? 0),
+                                        epfEmployer12: Number((emp as any).epfEmployer12 ?? (emp as any).epf_employer_12 ?? 0),
+                                        etfEmployer3: Number((emp as any).etfEmployer3 ?? (emp as any).etf_employer_3 ?? 0),
+                                      });
+                                    }}
+                                    className="px-2.5 py-1.5 bg-emerald-600/20 hover:bg-emerald-600/40 text-emerald-300 border border-emerald-600/30 rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-1"
+                                    title="Print / Preview Payslip"
+                                  >
+                                    <Printer className="w-3.5 h-3.5" />
+                                    <span>Print / Preview</span>
+                                  </button>
+                                  <button
+                                    onClick={() => {
+                                      setSelectedPaySlipItem(emp);
+                                      setIsPaySlipModalOpen(true);
+                                    }}
+                                    className="px-2.5 py-1.5 bg-indigo-600/20 hover:bg-indigo-600/40 text-indigo-300 border border-indigo-600/30 rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-1"
+                                    title="View & Print A4 Pay Slip"
+                                  >
+                                    <Eye className="w-3.5 h-3.5" />
+                                    <span>Pay Slip</span>
+                                  </button>
+                                </div>
                               </td>
                             </tr>
                           );
@@ -2337,24 +2422,24 @@ function PayrollHubContent() {
               {/* Parsed Preview Table */}
               {parsedCsvRows.length > 0 && (
                 <div className="max-h-48 overflow-y-auto border border-slate-800 rounded-xl">
-                  <table className="w-full text-left text-[11px]">
-                    <thead className="bg-[#0F172A] text-white uppercase text-[9px] font-semibold sticky top-0 border-b border-slate-800">
-                      <tr>
-                        <th className="p-2">Employee</th>
-                        <th className="p-2">Date</th>
-                        <th className="p-2">In/Out</th>
-                        <th className="p-2">Normal OT</th>
-                        <th className="p-2">Double OT</th>
+                  <table className="deegayu-card-list deegayu-report-cards w-full text-left text-[11px]" role="table">
+                    <thead className="bg-[#0F172A] text-white uppercase text-[9px] font-semibold sticky top-0 border-b border-slate-800" role="rowgroup">
+                      <tr role="row">
+                        <th className="p-2" role="columnheader">Employee</th>
+                        <th className="p-2" role="columnheader">Date</th>
+                        <th className="p-2" role="columnheader">In/Out</th>
+                        <th className="p-2" role="columnheader">Normal OT</th>
+                        <th className="p-2" role="columnheader">Double OT</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-800 font-mono">
+                    <tbody className="divide-y divide-slate-800 font-mono" role="rowgroup">
                       {parsedCsvRows.map((r, idx) => (
-                        <tr key={idx} className="hover:bg-slate-800/30">
-                          <td className="p-2 text-white font-sans">{r.full_name} ({r.employee_code})</td>
-                          <td className="p-2">{r.work_date}</td>
-                          <td className="p-2">{r.clock_in} - {r.clock_out}</td>
-                          <td className="p-2 text-indigo-400">{r.normal_ot_hours}h</td>
-                          <td className="p-2 text-amber-400">{r.double_ot_hours}h</td>
+                        <tr key={idx} className="hover:bg-slate-800/30" role="row" data-phone-record="">
+                          <td className="p-2 text-white font-sans" role="cell" data-phone-field="">{r.full_name} ({r.employee_code})</td>
+                          <td className="p-2" role="cell" data-phone-field="Date">{r.work_date}</td>
+                          <td className="p-2" role="cell" data-phone-field="In/Out">{r.clock_in} - {r.clock_out}</td>
+                          <td className="p-2 text-indigo-400" role="cell" data-phone-field="Normal OT">{r.normal_ot_hours}h</td>
+                          <td className="p-2 text-amber-400" role="cell" data-phone-field="Double OT">{r.double_ot_hours}h</td>
                         </tr>
                       ))}
                     </tbody>
@@ -2441,26 +2526,26 @@ function PayrollHubContent() {
 
               {/* Holiday List */}
               <div className="max-h-64 overflow-y-auto border border-slate-800 rounded-xl">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-[#0F172A] text-white uppercase text-[9px] font-semibold sticky top-0 border-b border-slate-800">
-                    <tr>
-                      <th className="py-2 px-3">Date</th>
-                      <th className="py-2 px-3">Holiday Name</th>
-                      <th className="py-2 px-3">Multiplier</th>
-                      <th className="py-2 px-3 text-right">Action</th>
+                <table className="deegayu-card-list deegayu-report-cards w-full text-left text-xs" role="table">
+                  <thead className="bg-[#0F172A] text-white uppercase text-[9px] font-semibold sticky top-0 border-b border-slate-800" role="rowgroup">
+                    <tr role="row">
+                      <th className="py-2 px-3" role="columnheader">Date</th>
+                      <th className="py-2 px-3" role="columnheader">Holiday Name</th>
+                      <th className="py-2 px-3" role="columnheader">Multiplier</th>
+                      <th className="py-2 px-3 text-right" role="columnheader">Action</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-800 font-medium">
+                  <tbody className="divide-y divide-slate-800 font-medium" role="rowgroup">
                     {holidays.map((h) => (
-                      <tr key={h.id} className="hover:bg-slate-800/40">
-                        <td className="py-2 px-3 font-mono text-slate-300">{h.holiday_date}</td>
-                        <td className="py-2 px-3 text-white font-bold">{h.holiday_name}</td>
-                        <td className="py-2 px-3">
+                      <tr key={h.id} className="hover:bg-slate-800/40" role="row" data-phone-record="">
+                        <td className="py-2 px-3 font-mono text-slate-300" role="cell" data-phone-field="">{h.holiday_date}</td>
+                        <td className="py-2 px-3 text-white font-bold" role="cell" data-phone-field="Holiday Name">{h.holiday_name}</td>
+                        <td className="py-2 px-3" role="cell" data-phone-field="Multiplier">
                           <span className="px-2 py-0.5 rounded bg-amber-500/10 text-amber-400 border border-amber-500/20 font-mono text-[10px] font-bold">
                             {h.ot_multiplier.toFixed(1)}x OT
                           </span>
                         </td>
-                        <td className="py-2 px-3 text-right">
+                        <td className="py-2 px-3 text-right" role="cell" data-phone-field="Action">
                           <button
                             onClick={() => handleDeleteHoliday(h.holiday_date)}
                             className="text-rose-400 hover:text-rose-300 text-[11px] font-bold"
@@ -2741,6 +2826,11 @@ function PayrollHubContent() {
         payrollMonth={selectedMonth}
         items={currentRun?.items || []}
         selectedItem={selectedPaySlipItem}
+      />
+
+      <PayslipPrintModal
+        data={printModalData}
+        onClose={() => setPrintModalData(null)}
       />
     </MotionPageShell>
   );
