@@ -44,6 +44,7 @@ import {
 import { PaySlipA4Modal } from '../../../components/payroll/pay-slip-a4-modal';
 import { PayslipPrintModal, type PayslipPrintData } from '../../../components/payroll/payslip-print-modal';
 import { AttendanceCalendarView } from '../../../components/payroll/attendance-calendar-view';
+import { calculateDeegayuMonthlySummary } from '../../../lib/payroll/shiftEngine';
 import { supabase } from '../../../lib/supabase';
 import { exportPayrollCsv } from '../../../lib/payroll/payrollEngine';
 import {
@@ -199,6 +200,103 @@ function PayrollHubContent() {
   const [dailyAttDoubleOt, setDailyAttDoubleOt] = useState('0');
   const [dailyAttIsDoubleDay, setDailyAttIsDoubleDay] = useState(false);
   const [savingDailyAtt, setSavingDailyAtt] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const [y = 2026, m = 11] = selectedMonth.split('-').map(Number);
+        const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+        const startDate = `${selectedMonth}-01`;
+        const endDate = `${selectedMonth}-${String(lastDay).padStart(2, '0')}`;
+
+        const [attRes, empRes, holRes, advRes] = await Promise.all([
+          supabase
+            .from('payroll_attendance')
+            .select('id, employee_id, date, in_time, out_time, regular_hours, normal_ot_hours, double_ot_hours, is_double_ot_day, notes')
+            .gte('date', startDate)
+            .lte('date', endDate)
+            .order('date', { ascending: true }),
+          supabase.from('payroll_employees').select('id, emp_code, full_name'),
+          supabase.from('commercial_holidays').select('holiday_date'),
+          supabase
+            .from('payroll_salary_advances')
+            .select('*')
+            .gte('advance_date', startDate)
+            .lte('advance_date', endDate)
+            .order('advance_date', { ascending: false }),
+        ]);
+
+        if (cancelled) return;
+        const holDates = new Set<string>((holRes.data || []).map((h: any) => String(h.holiday_date).slice(0, 10)));
+        if (advRes.data && advRes.data.length > 0) {
+          setAdvances(advRes.data as any);
+        }
+
+        const empNameMap = new Map<string, string>();
+        (empRes.data || []).forEach((e: any) => empNameMap.set(e.id, e.full_name));
+
+        const rawAtt = attRes.data || [];
+        if (rawAtt.length > 0) {
+          setAttendanceLogs(
+            rawAtt.map((r: any) => ({
+              id: r.id,
+              userId: r.employee_id,
+              employeeName: empNameMap.get(r.employee_id) || 'Staff',
+              attendanceDate: String(r.date).slice(0, 10),
+              status: r.is_double_ot_day ? 'DOUBLE_OT' : 'PRESENT',
+              regularHours: Number(r.regular_hours || 0),
+              normalOtHours: Number(r.normal_ot_hours || 0),
+              doubleOtHours: Number(r.double_ot_hours || 0),
+              notes: r.notes || '',
+            })) as any
+          );
+
+          // Auto-populate Quick Monthly Attendance & OT Entry
+          const byEmp = new Map<string, Array<{ date: string; inMinutes: number; outMinutes: number }>>();
+          for (const r of rawAtt) {
+            if (!r.in_time || !r.out_time) continue;
+            const toMin = (iso: string) => {
+              const s = new Date(iso).toLocaleTimeString('en-GB', {
+                timeZone: 'Asia/Colombo',
+                hour: '2-digit',
+                minute: '2-digit',
+                hour12: false,
+              });
+              const [hh = 0, mm = 0] = s.split(':').map(Number);
+              return hh * 60 + mm;
+            };
+            const list = byEmp.get(r.employee_id) || [];
+            list.push({
+              date: String(r.date).slice(0, 10),
+              inMinutes: toMin(r.in_time),
+              outMinutes: toMin(r.out_time),
+            });
+            byEmp.set(r.employee_id, list);
+          }
+
+          setMonthlyOtGrid((prev) => {
+            const next = { ...prev };
+            for (const [empId, days] of byEmp.entries()) {
+              const summary = calculateDeegayuMonthlySummary(days, holDates, 0);
+              next[empId] = {
+                daysWorked: summary.workedDays + summary.holidayDays,
+                normalOt: summary.normalOtHours,
+                doubleOt: summary.doubleOtHours,
+                noPayDays: 0,
+              };
+            }
+            return next;
+          });
+        }
+      } catch (err) {
+        console.warn('[PayrollHub] sync note:', err);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedMonth]);
 
   // Quick Monthly Attendance & OT Grid State (keyed by user_id)
   const [monthlyOtGrid, setMonthlyOtGrid] = useState<
