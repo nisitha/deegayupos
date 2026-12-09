@@ -55,6 +55,11 @@ export function AttendanceCalendarView({ initialMonth = '2026-11' }: AttendanceC
   const [selectedEmpId, setSelectedEmpId] = useState<string>('ALL');
   const [records, setRecords] = useState<AttendanceRow[]>([]);
   const [loading, setLoading] = useState(true);
+  const [queryError, setQueryError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setMonth(initialMonth);
+  }, [initialMonth]);
 
   // Day editor modal state
   const [editingDay, setEditingDay] = useState<{
@@ -70,16 +75,24 @@ export function AttendanceCalendarView({ initialMonth = '2026-11' }: AttendanceC
 
   const loadData = useCallback(async () => {
     setLoading(true);
+    setQueryError(null);
     try {
+      const [y = 2026, m = 11] = month.split('-').map(Number);
+      const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+      const endDate = `${month}-${String(lastDay).padStart(2, '0')}`;
+
       const [empRes, attRes] = await Promise.all([
         supabase.from('payroll_employees').select('id, emp_code, full_name').order('full_name'),
         supabase
           .from('payroll_attendance')
           .select('id, employee_id, date, in_time, out_time, regular_hours, normal_ot_hours, double_ot_hours, is_double_ot_day, notes')
           .gte('date', `${month}-01`)
-          .lte('date', `${month}-31`)
+          .lte('date', endDate)
           .order('date', { ascending: true }),
       ]);
+
+      if (empRes.error) setQueryError(empRes.error.message);
+      if (attRes.error) setQueryError(attRes.error.message);
 
       const emps = (empRes.data || []) as EmployeeRow[];
       setEmployees(emps);
@@ -87,6 +100,8 @@ export function AttendanceCalendarView({ initialMonth = '2026-11' }: AttendanceC
         setSelectedEmpId(emps[0]!.id);
       }
       setRecords((attRes.data || []) as AttendanceRow[]);
+    } catch (err: any) {
+      setQueryError(err?.message || 'Failed to load attendance records');
     } finally {
       setLoading(false);
     }
@@ -276,6 +291,12 @@ export function AttendanceCalendarView({ initialMonth = '2026-11' }: AttendanceC
           />
         </div>
       </div>
+
+      {queryError && (
+        <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold">
+          Error loading attendance: {queryError}
+        </div>
+      )}
 
       {/* 7-Column Monthly Calendar Grid */}
       {loading ? (

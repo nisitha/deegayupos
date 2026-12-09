@@ -21,6 +21,7 @@ import {
 import { z } from 'zod';
 import { supabase } from '../../../../lib/supabase';
 import { calculateDailyHours } from '../../../../lib/payroll-calculator';
+import { AttendanceCalendarView } from '../../../../components/payroll/attendance-calendar-view';
 
 // Privacy-Guarded Non-Sensitive Employee Model
 export interface AttendanceStaffMember {
@@ -93,6 +94,7 @@ export default function PayrollAttendancePage() {
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   // CSV Import Modal State
+  const [viewMode, setViewMode] = useState<'calendar' | 'daily'>('calendar');
   const [csvModalOpen, setCsvModalOpen] = useState(false);
 
   const showToast = (msg: string) => {
@@ -477,6 +479,26 @@ export default function PayrollAttendancePage() {
 
             {/* Quick Action Controls */}
             <div className="flex flex-wrap items-center gap-2.5">
+              <div className="inline-flex rounded-lg bg-slate-800 p-0.5 border border-slate-700">
+                <button
+                  type="button"
+                  onClick={() => setViewMode('calendar')}
+                  className={`px-3 py-1.5 rounded-md text-xs font-bold transition cursor-pointer ${
+                    viewMode === 'calendar' ? 'bg-indigo-600 text-white' : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  Monthly Calendar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('daily')}
+                  className={`px-3 py-1.5 rounded-md text-xs font-bold transition cursor-pointer ${
+                    viewMode === 'daily' ? 'bg-indigo-600 text-white' : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  Daily List &amp; CSV Import
+                </button>
+              </div>
               <button
                 onClick={() => loadStaffAndAttendance(true)}
                 disabled={isRefreshing}
@@ -526,6 +548,7 @@ export default function PayrollAttendancePage() {
 
       {/* Main Workspace Body */}
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-7 space-y-6">
+        {viewMode === 'calendar' && <AttendanceCalendarView initialMonth="2026-11" />}
         {/* Date Selector & Special Day Banner */}
         <section className="bg-white p-5 rounded-xl border border-slate-200 shadow-xs space-y-4">
           <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
@@ -648,22 +671,22 @@ export default function PayrollAttendancePage() {
         {/* Attendance Roster Table */}
         <section className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-[#0F172A] text-white uppercase tracking-wider text-[11px] font-semibold border-b border-slate-800">
-                <tr>
-                  <th className="px-4 py-3.5">Staff Member</th>
-                  <th className="px-4 py-3.5">Assigned Branch</th>
-                  <th className="px-4 py-3.5 text-center">Status</th>
-                  <th className="px-4 py-3.5">In Time</th>
-                  <th className="px-4 py-3.5">Out Time</th>
-                  <th className="px-4 py-3.5 text-right">Regular Hrs</th>
-                  <th className="px-4 py-3.5 text-right text-amber-700">Normal OT</th>
-                  <th className="px-4 py-3.5 text-right text-purple-700">Double OT</th>
-                  <th className="px-4 py-3.5">Notes</th>
-                  <th className="px-4 py-3.5 text-right">Save</th>
+            <table className="deegayu-card-list deegayu-report-cards w-full text-left text-xs" role="table">
+              <thead className="bg-[#0F172A] text-white uppercase tracking-wider text-[11px] font-semibold border-b border-slate-800" role="rowgroup">
+                <tr role="row">
+                  <th className="px-4 py-3.5" role="columnheader">Staff Member</th>
+                  <th className="px-4 py-3.5" role="columnheader">Assigned Branch</th>
+                  <th className="px-4 py-3.5 text-center" role="columnheader">Status</th>
+                  <th className="px-4 py-3.5" role="columnheader">In Time</th>
+                  <th className="px-4 py-3.5" role="columnheader">Out Time</th>
+                  <th className="px-4 py-3.5 text-right" role="columnheader">Regular Hrs</th>
+                  <th className="px-4 py-3.5 text-right text-amber-700" role="columnheader">Normal OT</th>
+                  <th className="px-4 py-3.5 text-right text-purple-700" role="columnheader">Double OT</th>
+                  <th className="px-4 py-3.5" role="columnheader">Notes</th>
+                  <th className="px-4 py-3.5 text-right" role="columnheader">Save</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 text-slate-800">
+              <tbody className="divide-y divide-slate-100 text-slate-800" role="rowgroup">
                 {loading ? (
                   <tr>
                     <td colSpan={10} className="px-4 py-12 text-center text-slate-400">
@@ -684,20 +707,20 @@ export default function PayrollAttendancePage() {
                     <tr
                       key={row.employeeId}
                       className={`hover:bg-slate-50/80 transition ${!row.isPresent ? 'bg-slate-50/50 opacity-60' : ''}`}
-                    >
+                     role="row" data-phone-record="">
                       {/* Staff Member */}
-                      <td className="px-4 py-3.5">
+                      <td className="px-4 py-3.5" role="cell" data-phone-field="">
                         <div className="font-bold text-slate-900">{row.fullName}</div>
                         <div className="font-mono text-[11px] text-slate-500">{row.empCode}</div>
                       </td>
 
                       {/* Branch */}
-                      <td className="px-4 py-3.5 text-slate-600 font-medium">
+                      <td className="px-4 py-3.5 text-slate-600 font-medium" role="cell" data-phone-field="Assigned Branch">
                         {row.branchName}
                       </td>
 
                       {/* Present / Absent Toggle */}
-                      <td className="px-4 py-3.5 text-center">
+                      <td className="px-4 py-3.5 text-center" role="cell" data-phone-field="Status">
                         <button
                           type="button"
                           onClick={() => updateRowTime(row.employeeId, 'isPresent', !row.isPresent)}
@@ -712,7 +735,7 @@ export default function PayrollAttendancePage() {
                       </td>
 
                       {/* In Time */}
-                      <td className="px-4 py-3.5">
+                      <td className="px-4 py-3.5" role="cell" data-phone-field="In Time">
                         <input
                           type="time"
                           disabled={!row.isPresent}
@@ -723,7 +746,7 @@ export default function PayrollAttendancePage() {
                       </td>
 
                       {/* Out Time */}
-                      <td className="px-4 py-3.5">
+                      <td className="px-4 py-3.5" role="cell" data-phone-field="Out Time">
                         <input
                           type="time"
                           disabled={!row.isPresent}
@@ -734,22 +757,22 @@ export default function PayrollAttendancePage() {
                       </td>
 
                       {/* Regular Hours */}
-                      <td className="px-4 py-3.5 text-right font-mono font-bold text-slate-900">
+                      <td className="px-4 py-3.5 text-right font-mono font-bold text-slate-900" role="cell" data-phone-field="Regular Hrs">
                         {row.regularHours.toFixed(2)}h
                       </td>
 
                       {/* Normal OT */}
-                      <td className="px-4 py-3.5 text-right font-mono font-bold text-amber-700">
+                      <td className="px-4 py-3.5 text-right font-mono font-bold text-amber-700" role="cell" data-phone-field="Normal OT">
                         {row.normalOtHours > 0 ? `+${row.normalOtHours.toFixed(2)}h` : '0.00h'}
                       </td>
 
                       {/* Double OT */}
-                      <td className="px-4 py-3.5 text-right font-mono font-bold text-purple-700">
+                      <td className="px-4 py-3.5 text-right font-mono font-bold text-purple-700" role="cell" data-phone-field="Double OT">
                         {row.doubleOtHours > 0 ? `+${row.doubleOtHours.toFixed(2)}h` : '0.00h'}
                       </td>
 
                       {/* Notes */}
-                      <td className="px-4 py-3.5">
+                      <td className="px-4 py-3.5" role="cell" data-phone-field="Notes">
                         <input
                           type="text"
                           value={row.notes}
@@ -760,7 +783,7 @@ export default function PayrollAttendancePage() {
                       </td>
 
                       {/* Row Save */}
-                      <td className="px-4 py-3.5 text-right">
+                      <td className="px-4 py-3.5 text-right" role="cell" data-phone-field="Save">
                         <button
                           type="button"
                           onClick={() => handleSaveRow(row)}
@@ -1135,35 +1158,35 @@ function CsvBulkImportModal({
 
             {/* Preview Table */}
             <div className="max-h-64 overflow-y-auto border border-slate-200 rounded-lg">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-[#0F172A] text-white uppercase text-[10px] font-semibold border-b border-slate-800 sticky top-0">
-                  <tr>
-                    <th className="px-3 py-2">Code & Name</th>
-                    <th className="px-3 py-2">Date</th>
-                    <th className="px-3 py-2">In</th>
-                    <th className="px-3 py-2">Out</th>
-                    <th className="px-3 py-2 text-right">Regular</th>
-                    <th className="px-3 py-2 text-right">OT</th>
-                    <th className="px-3 py-2 text-center">Status</th>
+              <table className="deegayu-card-list deegayu-report-cards w-full text-left text-xs" role="table">
+                <thead className="bg-[#0F172A] text-white uppercase text-[10px] font-semibold border-b border-slate-800 sticky top-0" role="rowgroup">
+                  <tr role="row">
+                    <th className="px-3 py-2" role="columnheader">Code & Name</th>
+                    <th className="px-3 py-2" role="columnheader">Date</th>
+                    <th className="px-3 py-2" role="columnheader">In</th>
+                    <th className="px-3 py-2" role="columnheader">Out</th>
+                    <th className="px-3 py-2 text-right" role="columnheader">Regular</th>
+                    <th className="px-3 py-2 text-right" role="columnheader">OT</th>
+                    <th className="px-3 py-2 text-center" role="columnheader">Status</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100">
+                <tbody className="divide-y divide-slate-100" role="rowgroup">
                   {parsedRows.slice(0, 50).map((row, idx) => (
-                    <tr key={idx} className={row.isValid ? 'hover:bg-slate-50' : 'bg-rose-50/50'}>
-                      <td className="px-3 py-2 font-medium">
+                    <tr key={idx} className={row.isValid ? 'hover:bg-slate-50' : 'bg-rose-50/50'} role="row" data-phone-record="">
+                      <td className="px-3 py-2 font-medium" role="cell" data-phone-field="">
                         <span className="font-mono text-[10px] text-slate-500 mr-1.5">{row.emp_code}</span>
                         <span>{row.full_name}</span>
                       </td>
-                      <td className="px-3 py-2 font-mono text-[11px]">{row.date}</td>
-                      <td className="px-3 py-2 font-mono">{row.in_time}</td>
-                      <td className="px-3 py-2 font-mono">{row.out_time}</td>
-                      <td className="px-3 py-2 text-right font-mono">{row.regular_hours.toFixed(2)}h</td>
-                      <td className="px-3 py-2 text-right font-mono text-purple-700">
+                      <td className="px-3 py-2 font-mono text-[11px]" role="cell" data-phone-field="Date">{row.date}</td>
+                      <td className="px-3 py-2 font-mono" role="cell" data-phone-field="In">{row.in_time}</td>
+                      <td className="px-3 py-2 font-mono" role="cell" data-phone-field="Out">{row.out_time}</td>
+                      <td className="px-3 py-2 text-right font-mono" role="cell" data-phone-field="Regular">{row.regular_hours.toFixed(2)}h</td>
+                      <td className="px-3 py-2 text-right font-mono text-purple-700" role="cell" data-phone-field="OT">
                         {row.is_double_ot_day
                           ? `2x: ${row.double_ot_hours.toFixed(2)}h`
                           : `1.5x: ${row.normal_ot_hours.toFixed(2)}h`}
                       </td>
-                      <td className="px-3 py-2 text-center">
+                      <td className="px-3 py-2 text-center" role="cell" data-phone-field="Status">
                         {row.isValid ? (
                           <span className="px-1.5 py-0.2 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800">
                             Valid
