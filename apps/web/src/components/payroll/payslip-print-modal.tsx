@@ -164,14 +164,18 @@ export function PayslipPrintModal({ data, items, onClose }: PayslipPrintModalPro
                     </span>
                     <span className="font-mono font-semibold tabular-nums">{fmt(slip.basicSalary)}</span>
                   </div>
-                  <div className="flex justify-between">
-                    <span className="text-slate-600">Fixed Allowance</span>
-                    <span className="font-mono font-semibold tabular-nums">{fmt(slip.fixedAllowance)}</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-slate-600">Attendance Bonus</span>
-                    <span className="font-mono font-semibold tabular-nums">{fmt(slip.attendanceBonus)}</span>
-                  </div>
+                  {slip.fixedAllowance > 0 && (
+                    <div className="flex justify-between">
+                      <span className="text-slate-600">Fixed Allowance</span>
+                      <span className="font-mono font-semibold tabular-nums">{fmt(slip.fixedAllowance)}</span>
+                    </div>
+                  )}
+                  {slip.attendanceBonus > 0 && (
+                    <div className="flex justify-between">
+                      <span className="text-slate-600">Attendance Bonus</span>
+                      <span className="font-mono font-semibold tabular-nums">{fmt(slip.attendanceBonus)}</span>
+                    </div>
+                  )}
                   <div className="flex justify-between">
                     <span className="text-slate-600">OT Pay (1.5x)</span>
                     <span className="font-mono font-semibold tabular-nums">{fmt(slip.otPay)}</span>
