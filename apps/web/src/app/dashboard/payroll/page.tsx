@@ -126,6 +126,7 @@ function PayrollHubContent() {
   const [editingProfile, setEditingProfile] = useState<EmployeeSalaryProfileDto | null>(null);
 
   const [printModalData, setPrintModalData] = useState<PayslipPrintData | null>(null);
+  const [printBatchItems, setPrintBatchItems] = useState<PayslipPrintData[]>([]);
 
   // Part 2: Monthly Run & A4 Pay Slip States
   const [generatingRun, setGeneratingRun] = useState(false);
@@ -1664,6 +1665,43 @@ function PayrollHubContent() {
                       </button>
                     )}
 
+                    {/* Bulk Print Payslips (Batch) */}
+                    {currentRun && currentRun.items.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const mapped: PayslipPrintData[] = currentRun.items.map((emp: any) => ({
+                            employeeName: emp.employeeName || emp.full_name || 'Staff',
+                            branchName: emp.branchName || 'Deegayu Branch',
+                            payPeriod: selectedMonth,
+                            approvedDays: Number(emp.presentDays ?? emp.present_days ?? 0),
+                            regularHours: Number(emp.presentDays ?? emp.present_days ?? 0) * 8,
+                            otHours: Number(emp.normalOtHours ?? emp.normal_ot_hours ?? 0),
+                            doubleOtHours: Number(emp.doubleOtHours ?? emp.double_ot_hours ?? 0),
+                            basicSalary: Number(emp.basicSalary ?? emp.basic_salary ?? 0),
+                            fixedAllowance: Number(emp.fixedAllowance ?? emp.fixed_allowance ?? 0),
+                            attendanceBonus: Number(emp.attendanceBonus ?? emp.attendance_bonus ?? 0),
+                            otPay: Number(emp.normalOtPay ?? emp.normal_ot_pay ?? 0),
+                            doubleOtPay: Number(emp.doubleOtPay ?? emp.double_ot_pay ?? 0),
+                            grossPay: Number(emp.grossPay ?? emp.gross_pay ?? 0),
+                            epfEmployee8: Number(emp.epfEmployee8 ?? emp.epf_employee_8 ?? 0),
+                            posShortageDeduction: Number(emp.shortageDeductionTotal ?? emp.shortage_deduction_total ?? 0),
+                            salaryAdvanceDeduction: Number(emp.salaryAdvanceDeduction ?? emp.salary_advance_deduction ?? 0),
+                            otherDeductions: Number(emp.otherDeductions ?? emp.other_deductions ?? 0),
+                            totalDeductions: Number(emp.totalDeductions ?? emp.total_deductions ?? 0),
+                            netPay: Number(emp.netPay ?? emp.net_pay ?? 0),
+                            epfEmployer12: Number(emp.epfEmployer12 ?? emp.epf_employer_12 ?? 0),
+                            etfEmployer3: Number(emp.etfEmployer3 ?? emp.etf_employer_3 ?? 0),
+                          }));
+                          setPrintBatchItems(mapped);
+                        }}
+                        className="px-4 py-2.5 bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold rounded-xl transition cursor-pointer flex items-center gap-2 shadow-sm"
+                      >
+                        <Printer className="w-4 h-4" />
+                        <span>Print Batch ({currentRun.items.length})</span>
+                      </button>
+                    )}
+
                     {/* Print All A4 Pay Slips */}
                     {currentRun && currentRun.items.length > 0 && (
                       <button
@@ -2830,7 +2868,11 @@ function PayrollHubContent() {
 
       <PayslipPrintModal
         data={printModalData}
-        onClose={() => setPrintModalData(null)}
+        items={printBatchItems}
+        onClose={() => {
+          setPrintModalData(null);
+          setPrintBatchItems([]);
+        }}
       />
     </MotionPageShell>
   );
