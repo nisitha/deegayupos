@@ -161,3 +161,139 @@ export function computeShiftSuggestion(
     isDoubleOtDay,
   };
 }
+
+// ============================================================================
+// DEEGAYU WEDA MADURA FINALIZED SALARY & OT ENGINE
+// ============================================================================
+
+export interface DeegayuDayMetrics {
+  workedDay: number; // 1 for Mon-Sat non-commercial-holiday, 0 otherwise
+  holidayDay: number; // 1 for commercial holiday, 0 otherwise
+  normalOtMinutes: number; // 1.5x OT
+  doubleOtMinutes: number; // 2.0x OT (Sunday post 8h + 1h lunch)
+}
+
+export function calculateDeegayuDayMetrics(
+  dateStr: string,
+  actualInMinutes: number,
+  actualOutMinutes: number,
+  commercialHolidayDates: Set<string>
+): DeegayuDayMetrics {
+  const effectiveIn = Math.max(actualInMinutes, 7 * 60 + 30); // 07:30 clamp
+  const span = Math.max(0, actualOutMinutes - effectiveIn);
+
+  if (commercialHolidayDates.has(dateStr)) {
+    return {
+      workedDay: 0,
+      holidayDay: 1,
+      normalOtMinutes: 0,
+      doubleOtMinutes: 0,
+    };
+  }
+
+  const dayName = getDayName(dateStr);
+  if (dayName === 'Sunday') {
+    const first8h = Math.min(span, 480);
+    const postLunch = Math.max(0, span - 480 - 60);
+    return {
+      workedDay: 0,
+      holidayDay: 0,
+      normalOtMinutes: first8h,
+      doubleOtMinutes: postLunch,
+    };
+  }
+
+  if (dayName === 'Saturday') {
+    // 5 hours (300 mins) with NO lunch deduction
+    const ot = Math.max(0, span - 300);
+    return {
+      workedDay: span > 0 ? 1 : 0,
+      holidayDay: 0,
+      normalOtMinutes: ot,
+      doubleOtMinutes: 0,
+    };
+  }
+
+  // Monday - Friday: 8 hours + 1 hour unpaid lunch = 540 mins
+  const ot = Math.max(0, span - 540);
+  return {
+    workedDay: span > 0 ? 1 : 0,
+    holidayDay: 0,
+    normalOtMinutes: ot,
+    doubleOtMinutes: 0,
+  };
+}
+
+export interface DeegayuMonthlySummary {
+  workedDays: number;
+  holidayDays: number;
+  normalOtHours: number;
+  doubleOtHours: number;
+  dailyPay: number;
+  holidayPay: number;
+  normalOtHourlyRate: number;
+  doubleOtHourlyRate: number;
+  normalOtPay: number;
+  doubleOtPay: number;
+  grossPay: number;
+  epfEmployee8: number;
+  epfEmployer12: number;
+  etfEmployer3: number;
+  netPayBeforeShortages: number;
+}
+
+export function calculateDeegayuMonthlySummary(
+  days: Array<{ date: string; inMinutes: number; outMinutes: number }>,
+  commercialHolidayDates: Set<string>,
+  attendanceBonus = 0
+): DeegayuMonthlySummary {
+  let workedDays = 0;
+  let holidayDays = 0;
+  let normalOtMinutes = 0;
+  let doubleOtMinutes = 0;
+
+  for (const d of days) {
+    const m = calculateDeegayuDayMetrics(d.date, d.inMinutes, d.outMinutes, commercialHolidayDates);
+    workedDays += m.workedDay;
+    holidayDays += m.holidayDay;
+    normalOtMinutes += m.normalOtMinutes;
+    doubleOtMinutes += m.doubleOtMinutes;
+  }
+
+  const dailyPay = workedDays * 1200;
+  const holidayPay = holidayDays * 2400;
+  const epfBase = dailyPay + holidayPay;
+
+  const normalOtHours = Math.round((normalOtMinutes / 60) * 100) / 100;
+  const doubleOtHours = Math.round((doubleOtMinutes / 60) * 100) / 100;
+
+  const normalOtHourlyRate = Math.round((((workedDays * 1200) * 1.5) / 200) * 100) / 100;
+  const doubleOtHourlyRate = 300; // (1200 * 2.0) / 8
+
+  const normalOtPay = Math.round(normalOtHours * normalOtHourlyRate * 100) / 100;
+  const doubleOtPay = Math.round(doubleOtHours * doubleOtHourlyRate * 100) / 100;
+
+  const grossPay = Math.round((epfBase + attendanceBonus + normalOtPay + doubleOtPay) * 100) / 100;
+  const epfEmployee8 = Math.round(epfBase * 0.08 * 100) / 100;
+  const epfEmployer12 = Math.round(epfBase * 0.12 * 100) / 100;
+  const etfEmployer3 = Math.round(epfBase * 0.03 * 100) / 100;
+  const netPayBeforeShortages = Math.round((grossPay - epfEmployee8) * 100) / 100;
+
+  return {
+    workedDays,
+    holidayDays,
+    normalOtHours,
+    doubleOtHours,
+    dailyPay,
+    holidayPay,
+    normalOtHourlyRate,
+    doubleOtHourlyRate,
+    normalOtPay,
+    doubleOtPay,
+    grossPay,
+    epfEmployee8,
+    epfEmployer12,
+    etfEmployer3,
+    netPayBeforeShortages,
+  };
+}
