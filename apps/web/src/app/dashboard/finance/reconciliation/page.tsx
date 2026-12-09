@@ -516,6 +516,32 @@ export default function CashReconciliationPage() {
   const [editingBankedShiftId, setEditingBankedShiftId] = useState<string | null>(null);
   const [editingBankedValue, setEditingBankedValue] = useState<string>('');
   const [savingBankedShift, setSavingBankedShift] = useState<boolean>(false);
+  const [deletingShiftModal, setDeletingShiftModal] = useState<any | null>(null);
+  const [deletingShiftBusy, setDeletingShiftBusy] = useState<boolean>(false);
+
+  const handleConfirmDeleteShift = async () => {
+    if (!deletingShiftModal) return;
+    if ((deletingShiftModal.pos_total_bills || 0) > 0) {
+      alert('Cannot delete a shift with POS bills. Void or reassign bills first.');
+      return;
+    }
+    setDeletingShiftBusy(true);
+    try {
+      await supabase.from('shift_modaka_entries').delete().eq('shift_id', deletingShiftModal.id);
+      await supabase.from('shift_financial_adjustments').delete().eq('shift_id', deletingShiftModal.id);
+      const { error } = await supabase.from('cashier_shifts').delete().eq('id', deletingShiftModal.id);
+      if (error) throw error;
+      setWorksheetData((prev: any) => ({
+        ...prev,
+        shifts: (prev.shifts || []).filter((row: any) => row.id !== deletingShiftModal.id),
+      }));
+      setDeletingShiftModal(null);
+    } catch (err: any) {
+      alert(err?.message || 'Failed to delete shift');
+    } finally {
+      setDeletingShiftBusy(false);
+    }
+  };
 
   const handleSaveBankedAmount = async (sh: any) => {
     const newBanked = Math.max(0, Math.round((parseFloat(editingBankedValue) || 0) * 100) / 100);
@@ -523,11 +549,13 @@ export default function CashReconciliationPage() {
     try {
       const shiftInflow =
         (sh.opening_float || 0) + (sh.pos_cash_sales || 0) + (sh.modaka_total_amount || 0);
-      const newExpectedDrawer =
+      const newExpectedDrawer = Math.max(
+        0,
         Math.round(
           (shiftInflow - (sh.goods_purchased_paid || 0) - (sh.other_expenses || 0) - newBanked) *
             100
-        ) / 100;
+        ) / 100
+      );
       const countedDrawer = sh.counted_remaining_drawer_cash ?? sh.closing_drawer_float ?? 0;
       const newVariance = Math.round((countedDrawer - newExpectedDrawer) * 100) / 100;
       const newTallyStatus =
@@ -2366,17 +2394,61 @@ export default function CashReconciliationPage() {
                                   - LKR {(sh.banked_amount || 0).toLocaleString('en-LK', { minimumFractionDigits: 2 })}
                                 </span>
                                 {isOwner && sh.status === 'closed' && (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setEditingBankedShiftId(sh.id);
-                                      setEditingBankedValue(String(sh.banked_amount || 0));
-                                    }}
-                                    className="px-1.5 py-0.5 text-[10px] font-semibold bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 rounded cursor-pointer"
-                                    title="Edit Banked Amount"
-                                  >
-                                    Edit Banked Amount
-                                  </button>
+                                  <div className="flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingBankedShiftId(sh.id);
+                                        setEditingBankedValue(String(sh.banked_amount || 0));
+                                      }}
+                                      className="px-1.5 py-0.5 text-[10px] font-semibold bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 rounded cursor-pointer"
+                                      title="Edit Banked Amount"
+                                    >
+                                      Edit Banked Amount
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setDeletingShiftModal(sh)}
+                                      className="px-1.5 py-0.5 text-[10px] font-semibold bg-rose-950/60 hover:bg-rose-900/80 text-rose-300 border border-rose-800/60 rounded cursor-pointer"
+                                      title="Delete Empty Shift"
+                                    >
+                                      Delete Shift
+                                    </button>
+                                  </div>
+                                )}
+                                {deletingShiftModal?.id === sh.id && (
+                                  <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
+                                    <div className="bg-white w-full max-w-md rounded-2xl border border-slate-200 shadow-2xl p-5 space-y-3 text-slate-900">
+                                      <h4 className="text-sm font-bold text-rose-700">Delete Shift Confirmation</h4>
+                                      <div className="text-xs space-y-1 bg-slate-50 p-3 rounded-xl border border-slate-200">
+                                        <div><strong>Cashier:</strong> {deletingShiftModal.cashier_name || 'Staff'}</div>
+                                        <div><strong>POS Bills:</strong> {deletingShiftModal.pos_total_bills || 0}</div>
+                                        <div><strong>Banked:</strong> LKR {(deletingShiftModal.banked_amount || 0).toLocaleString('en-LK', { minimumFractionDigits: 2 })}</div>
+                                      </div>
+                                      {(deletingShiftModal.pos_total_bills || 0) > 0 && (
+                                        <p className="text-xs font-semibold text-rose-600">
+                                          Blocked: This shift has {deletingShiftModal.pos_total_bills} POS bill(s). Void or reassign bills first.
+                                        </p>
+                                      )}
+                                      <div className="flex justify-end gap-2 pt-2">
+                                        <button
+                                          type="button"
+                                          onClick={() => setDeletingShiftModal(null)}
+                                          className="px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-600 hover:bg-slate-100 cursor-pointer"
+                                        >
+                                          Cancel
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={deletingShiftBusy || (deletingShiftModal.pos_total_bills || 0) > 0}
+                                          onClick={handleConfirmDeleteShift}
+                                          className="px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer disabled:opacity-40"
+                                        >
+                                          {deletingShiftBusy ? 'Deleting...' : 'Confirm Delete'}
+                                        </button>
+                                      </div>
+                                    </div>
+                                  </div>
                                 )}
                               </div>
                             )}

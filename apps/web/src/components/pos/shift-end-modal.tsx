@@ -39,6 +39,7 @@ interface ShiftEndModalProps {
   branchId?: string | null;
   cashierId?: string | null;
   isOwner?: boolean;
+  phone?: boolean;
 }
 
 const DENOMINATIONS = [5000, 2000, 1000, 500, 100, 50, 20, 10, 5, 2, 1] as const;
@@ -74,6 +75,7 @@ export function ShiftEndModal({
   branchId,
   cashierId,
   isOwner = false,
+  phone = false,
 }: ShiftEndModalProps) {
   const [activeTab, setActiveTab] = useState<'MODAKA' | 'DENOMINATIONS' | 'SUMMARY'>('MODAKA');
   const [localShift, setLocalShift] = useState<CashierShiftDto | null>(activeShift);
@@ -475,8 +477,11 @@ export function ShiftEndModal({
 
   // 2. Expected Drawer Cash = totalCashInflow - goodsPurchasedPaid - otherExpenses
   const expectedCash = useMemo(() => {
-    return Math.round((totalCashInflow - goodsPurchasedPaid - otherExpenses) * 100) / 100;
+    return Math.max(0, Math.round((totalCashInflow - goodsPurchasedPaid - otherExpenses) * 100) / 100);
   }, [totalCashInflow, goodsPurchasedPaid, otherExpenses]);
+
+  const [confirmZeroBillClose, setConfirmZeroBillClose] = useState(false);
+  const isZeroBillShift = declaredShiftSale === 0 && modakaSalesTotal === 0;
 
   // 3. Cash Variance = Counted Drawer Cash - Expected Drawer Cash (Negative = Shortage, Positive = Excess)
   const cashVariance = useMemo(() => {
@@ -662,6 +667,14 @@ export function ShiftEndModal({
     (activeShift as any)?.started_at,
   ]);
 
+  const phoneBodyRef = useRef<HTMLDivElement>(null);
+  const phoneHeadingRef = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (!phone || !isOpen) return;
+    phoneBodyRef.current?.scrollTo({ top: 0 });
+    phoneHeadingRef.current?.focus({ preventScroll: true });
+  }, [phone, isOpen, activeTab, isConfirmLockOpen, isSuccess]);
+
   if (!isOpen) return null;
 
   const refreshLiveSales = async () => {
@@ -843,6 +856,550 @@ export function ShiftEndModal({
     }
   };
 
+
+  if (phone) {
+    const amount = (value: number) => value.toLocaleString('en-LK', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const step = activeTab === 'MODAKA' ? 1 : activeTab === 'DENOMINATIONS' ? 2 : 3;
+    const reviewing = isConfirmLockOpen && !isSuccess;
+    const back = () => {
+      if (isSubmitting) return;
+      if (reviewing) setIsConfirmLockOpen(false);
+      else if (step === 3) setActiveTab('DENOMINATIONS');
+      else if (step === 2) setActiveTab('MODAKA');
+      else onClose();
+    };
+    const ready = !isLoadingShift && Boolean(currentShift);
+    const title = isSuccess ? 'Shift closed' : reviewing ? 'Review and close' : ['Special stock', 'Count cash', 'Reconcile cash'][step - 1];
+    const intro = ['Record special stock received and sold during this shift.', 'Enter how many notes and coins are in the drawer, before taking anything out.', 'Record cash taken out for the bank. The app calculates what stays in the drawer.'][step - 1];
+    const surface = 'rounded-2xl bg-white p-3.5 ring-1 ring-[#e6e4f0]';
+    const field = 'w-full min-w-0 min-h-12 rounded-xl border border-[#dedbeb] bg-[#f7f6fc] px-3 text-base font-bold text-[#211c42] outline-indigo-600 disabled:opacity-60';
+    const primary = 'flex min-h-12 w-full items-center justify-center gap-2 rounded-2xl bg-[#3b2b96] px-3 text-center text-sm font-bold text-white active:bg-[#2e207c] disabled:opacity-45';
+    const totals = (
+      <dl className="divide-y divide-slate-100">
+        <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 py-2"><dt className="text-sm text-slate-600">Counted in drawer</dt><dd className="font-bold tabular-nums">LKR {amount(totalDrawerCashCounted)}</dd></div>
+        <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 py-2"><dt className="text-sm text-slate-600">Taken out for bank</dt><dd className="font-bold tabular-nums">LKR {amount(bankDepositAmount)}</dd></div>
+        <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 pt-2"><dt className="text-sm font-bold text-[#312379]">Stays in drawer for next shift</dt><dd className="font-extrabold tabular-nums text-[#312379]">LKR {amount(remainingDrawerCash)}</dd></div>
+      </dl>
+    );
+
+    return (
+      <div role="dialog" aria-modal="true" aria-labelledby="phone-shift-title" data-testid="phone-shift-flow"
+        className="fixed inset-x-0 top-0 z-[100] flex h-[100dvh] min-h-0 flex-col overflow-hidden bg-[#f5f4fa] text-[#211c42]">
+        <header className="shrink-0 bg-[#191637] px-4 pb-3 pt-[max(.75rem,env(safe-area-inset-top))] text-white">
+          <div className="mx-auto max-w-xl">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-bold uppercase tracking-wider text-indigo-100">End shift {isSuccess || reviewing ? '' : '· ' + step + ' of 3'}</p>
+              {!isSuccess && <span className="truncate text-right text-xs text-indigo-100">{branchName}</span>}
+            </div>
+            <h2 id="phone-shift-title" tabIndex={-1} ref={phoneHeadingRef} className="mt-1 text-2xl font-extrabold tracking-tight focus:outline-none">{title}</h2>
+            {!isSuccess && !reviewing && (
+              <div aria-hidden="true" className="mt-2.5 grid grid-cols-3 gap-1.5">
+                {[1, 2, 3].map(n => <span key={n} className={'h-1 rounded-full ' + (n <= step ? 'bg-[#b7a8ff]' : 'bg-white/15')} />)}
+              </div>
+            )}
+          </div>
+        </header>
+
+        <div ref={phoneBodyRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+          <main className="mx-auto max-w-xl min-w-0 space-y-3 px-4 py-4">
+            {isClosedLocked && <p className="rounded-xl bg-amber-50 p-3 text-sm font-semibold text-amber-900">This shift is closed and read-only.</p>}
+            {errorMessage && <p role="alert" className="rounded-xl bg-rose-50 p-3 text-sm font-semibold text-rose-900">{errorMessage}</p>}
+            {isSuccess ? (
+              <div role="status" className={surface + ' space-y-3'}>
+                <CheckCircle2 className="size-9 text-emerald-700" aria-hidden="true" />
+                <div><p className="text-lg font-extrabold">Handover saved and locked</p>
+                  <p className={'mt-1 text-sm font-medium ' + (cashVariance < 0 ? 'text-rose-800' : 'text-emerald-800')}>
+                    {cashVariance < 0 ? 'Cash shortage: LKR ' + amount(-cashVariance) + '. Notify the owner.'
+                      : cashVariance > 0 ? 'Cash excess: LKR ' + amount(cashVariance) : 'Drawer balanced.'}
+                  </p>
+                  {cashVariance !== 0 && <p className="mt-1 text-xs text-slate-600">Expected drawer cash: LKR {amount(expectedCash)}</p>}
+                </div>
+                {totals}
+                <p className="text-sm text-slate-600">Signing out in {logoutCountdown}s.</p>
+              </div>
+            ) : !ready ? (
+              <p role="status" className={surface + ' flex items-center gap-2 text-sm'}>
+                <Loader2 className="size-5 motion-safe:animate-spin" aria-hidden="true" /> Loading your shift…
+              </p>
+            ) : reviewing ? (
+              <section className={surface + ' space-y-3'}>
+                {totals}
+                <p className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900">Closing locks the shift and signs you out. Check the amounts before confirming.</p>
+              </section>
+            ) : (
+              <>
+                <p className="text-sm leading-snug text-slate-600">{intro}</p>
+                {step === 1 && (
+                  <>
+                    {modakaRows.length === 0 && <p className={surface + ' text-sm font-semibold'}>No special stock items for this shift. You can continue to cash count.</p>}
+                    {modakaRows.map((row, i) => {
+                      const available = row.openingQty + row.inQty * 25;
+                      return (
+                        <article key={row.productId} className={surface + ' space-y-3'}>
+                          <div><h3 className="break-words font-bold">{row.productName}</h3>
+                            <p className="text-xs text-slate-600">Opened with {row.openingQty} · Available {available} · LKR {amount(row.appliedRate)} each</p>
+                            {posBulkSpecialUnitsMap[row.productId] && <p className="mt-1 text-xs text-slate-600">POS bulk: {posBulkSpecialUnitsMap[row.productId]?.units} units</p>}
+                          </div>
+                          <div className="grid grid-cols-2 gap-2">
+                            <label className="grid gap-1 text-sm font-semibold">Packs received<span className="text-xs font-normal text-slate-600">25 units per pack</span>
+                              <input aria-label={row.productName + ' packs received'} inputMode="numeric" type="text" placeholder="0" disabled={isClosedLocked} value={row.inQty || ''} onChange={e => handleModakaChange(i, 'inQty', e.target.value)} className={field} />
+                            </label>
+                            <label className="grid gap-1 text-sm font-semibold">Units sold<span className="text-xs font-normal text-slate-600">This shift</span>
+                              <input aria-label={row.productName + ' units sold'} inputMode="numeric" type="text" placeholder="0" disabled={isClosedLocked} value={row.soldQty || ''} onChange={e => handleModakaChange(i, 'soldQty', e.target.value)} className={field} />
+                            </label>
+                          </div>
+                          <p className="text-sm font-semibold text-[#312379]">{Math.max(0, available - row.soldQty)} left · LKR {amount(row.soldQty * row.appliedRate)} sold</p>
+                        </article>
+                      );
+                    })}
+                  </>
+                )}
+                {step === 2 && (
+                  <section aria-label="Cash denominations" className={surface + ' divide-y divide-slate-100'}>
+                    {DENOMINATIONS.map(d => (
+                      <label key={d} className="grid grid-cols-[minmax(0,1fr)_4.5rem_auto] items-center gap-2 py-2 first:pt-0">
+                        <span className="text-sm font-bold">LKR {d.toLocaleString('en-LK')}</span>
+                        <input aria-label={'Number of LKR ' + d} inputMode="numeric" type="text" placeholder="0" disabled={isClosedLocked} value={counts[d] || ''} onChange={e => handleCountChange(d, e.target.value)} className={field + ' px-2 text-center'} />
+                        <span className="text-right text-xs font-semibold tabular-nums text-slate-600">{(d * (counts[d] || 0)).toLocaleString('en-LK')}</span>
+                      </label>
+                    ))}
+                    {!isClosedLocked && totalDrawerCashCounted > 0 && <button type="button" onClick={handleClearDenominations} className="min-h-11 text-sm font-bold text-rose-700">Clear cash count</button>}
+                  </section>
+                )}
+                {step === 3 && (
+                  <>
+                    <section className={surface + ' space-y-2.5'}>
+                      <label htmlFor="phone-shift-bank-amount" className="block text-sm font-bold">Cash taken out for bank (LKR)</label>
+                      <input id="phone-shift-bank-amount" type="number" step="0.01" min="0" max={totalDrawerCashCounted} inputMode="decimal" placeholder="0.00"
+                        disabled={isClosedLocked} value={bankDepositAmountInput} onChange={e => setBankDepositAmountInput(e.target.value)}
+                        aria-invalid={isBankDepositExceeding || !isBankDepositValid} className={field} />
+                      {isBankDepositExceeding && <p role="alert" className="text-sm font-semibold text-rose-800">Bank cash cannot exceed counted cash (LKR {amount(totalDrawerCashCounted)}).</p>}
+                      {!isBankDepositValid && !isBankDepositExceeding && <p role="alert" className="text-sm font-semibold text-rose-800">Enter a valid non-negative amount.</p>}
+                      {bankDepositAmount > 0 && !isBankDepositExceeding && (
+                        <div className="space-y-2">
+                          <label className="grid gap-1 text-sm font-semibold">Deposit bank account
+                            <select value={selectedBankId || (bankAccounts.length === 0 ? "custom" : "")} disabled={isClosedLocked} onChange={e => setSelectedBankId(e.target.value)} className={field}>
+                              {bankAccounts.map(b => <option key={b.id} value={b.id}>{b.bankName} - {b.accountNumber} ({b.accountName})</option>)}
+                              <option value="custom">Other / Custom Account</option>
+                            </select>
+                          </label>
+                          {(selectedBankId === 'custom' || bankAccounts.length === 0) && <label className="grid gap-1 text-sm font-semibold">Bank and slip reference
+                            <input type="text" value={customBankDetails} disabled={isClosedLocked} onChange={e => setCustomBankDetails(e.target.value)} className={field} />
+                          </label>}
+                        </div>
+                      )}
+                      <div className="rounded-xl bg-[#f5f3fc] px-3 pb-2">{totals}</div>
+                    </section>
+                    <details className={surface + ' space-y-3'}>
+                      <summary className="min-h-11 cursor-pointer py-2 font-bold">Purchases and other expenses</summary>
+                      <label className="grid gap-1 text-sm font-semibold">Cash paid to suppliers (LKR)
+                        <input type="number" step="0.01" inputMode="decimal" value={goodsPurchasedPaid || ''} disabled={isClosedLocked} onChange={e => setGoodsPurchasedPaid(parseFloat(e.target.value) || 0)} className={field} />
+                      </label>
+                      <div className="space-y-2 [&_input]:min-h-11 [&_input]:min-w-0 [&_input]:text-base [&_select]:min-h-11 [&_select]:min-w-0 [&_select]:text-base [&_button]:min-h-11">
+                        {/* Itemized Cash GRNs Breakdown Card */}
+                      <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-bold text-slate-800 flex items-center gap-1.5">
+                            <Package className="w-3.5 h-3.5 text-rose-600" />
+                            <span>Cash GRN Payouts Included ({shiftCashGrns.length})</span>
+                          </span>
+                          <span className="font-mono font-bold text-rose-700">
+                            LKR {shiftCashGrns.reduce((sum, g) => sum + g.totalCost, 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          </span>
+                        </div>
+
+                        {shiftCashGrns.length > 0 ? (
+                          <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
+                            {shiftCashGrns.map((grn) => (
+                              <div
+                                key={grn.id}
+                                className="flex items-center justify-between text-[11px] py-1.5 px-2 rounded-lg bg-white border border-slate-200/80 shadow-2xs font-mono"
+                              >
+                                <div className="flex items-center gap-2 text-slate-700 truncate">
+                                  <span className="font-bold text-slate-900 shrink-0">{grn.grnNumber}</span>
+                                  <span className="text-slate-300">•</span>
+                                  <span className="text-slate-600 truncate">{grn.supplierName}</span>
+                                  {grn.supplierInvoiceNo && (
+                                    <span className="text-slate-400 text-[10px] hidden sm:inline truncate">({grn.supplierInvoiceNo})</span>
+                                  )}
+                                </div>
+                                <span className="font-bold text-rose-700 shrink-0 ml-2">
+                                  LKR {grn.totalCost.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <div className="text-[11px] text-slate-400 italic py-1 text-center">
+                            No Cash GRN payouts during this shift.
+                          </div>
+                        )}
+
+                        <div className="text-[10px] text-slate-400 pt-1 border-t border-slate-200/60 leading-tight">
+                          Cheque, Credit, and Bank Transfer GRNs are automatically excluded from drawer cash.
+                        </div>
+                      </div>
+
+                      {/* Other Expenses (Itemized Category Dropdown + Enter-to-Add) */}
+                      <div className="pt-2 space-y-3 border-t border-slate-100">
+                        <div className="flex items-center justify-between gap-3">
+                          <div>
+                            <span className="font-semibold text-[15px] text-slate-900 block">
+                              Other Expenses
+                            </span>
+                            <span className="text-xs text-slate-500 block mt-0.5">
+                              Select a category or type a new one and press Enter
+                            </span>
+                          </div>
+                          <div className="text-right font-mono text-base font-bold text-rose-700">
+                            - LKR {otherExpenses.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          </div>
+                        </div>
+
+                        {!isClosedLocked && (
+                          <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+                            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                              <select
+                                aria-label="Expense category"
+                                value={selectedExpenseCategoryId || expenseCategories[0]?.id || ''}
+                                onChange={(e) => setSelectedExpenseCategoryId(e.target.value)}
+                                className="sm:col-span-4 px-2.5 py-2 text-xs rounded-lg border border-slate-300 bg-white text-slate-800 font-medium focus:outline-none focus:border-indigo-500"
+                              >
+                                {expenseCategories.map((c) => (
+                                  <option key={c.id} value={c.id}>
+                                    {c.name}
+                                  </option>
+                                ))}
+                              </select>
+                              <input
+                                type="number"
+                                min="0"
+                                step="0.01"
+                                inputMode="decimal"
+                                aria-label="Expense amount (LKR)"
+                                placeholder="Amount (LKR)"
+                                value={newExpenseAmount}
+                                onChange={(e) => setNewExpenseAmount(e.target.value)}
+                                className="sm:col-span-3 px-2.5 py-2 text-xs rounded-lg border border-slate-300 bg-white font-mono font-bold text-slate-900 focus:outline-none focus:border-indigo-500"
+                              />
+                              <input
+                                type="text"
+                                placeholder="Note (optional)"
+                                value={newExpenseNotes}
+                                onChange={(e) => setNewExpenseNotes(e.target.value)}
+                                className="sm:col-span-3 px-2.5 py-2 text-xs rounded-lg border border-slate-300 bg-white text-slate-800 focus:outline-none focus:border-indigo-500"
+                              />
+                              <button
+                                type="button"
+                                onClick={handleAddExpenseItem}
+                                disabled={!newExpenseAmount || parseFloat(newExpenseAmount) <= 0}
+                                className="sm:col-span-2 px-3 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer disabled:opacity-40"
+                              >
+                                Add
+                              </button>
+                            </div>
+
+                            <div className="flex items-center gap-2 pt-1">
+                              <input
+                                type="text"
+                                placeholder="Add New Category (e.g. Transport, Cleaning) & press Enter..."
+                                value={newExpenseCategoryName}
+                                onChange={(e) => setNewExpenseCategoryName(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    handleAddExpenseCategory();
+                                  }
+                                }}
+                                className="min-w-0 flex-1 px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 bg-white text-slate-800 focus:outline-none focus:border-indigo-500"
+                              />
+                              <button
+                                type="button"
+                                disabled={isAddingCategory || !newExpenseCategoryName.trim()}
+                                onClick={handleAddExpenseCategory}
+                                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold cursor-pointer disabled:opacity-40"
+                              >
+                                {isAddingCategory ? 'Saving...' : 'Save Category'}
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        {expenseItems.length > 0 && (
+                          <div className="rounded-xl border border-slate-200 divide-y divide-slate-100 overflow-hidden bg-white text-xs">
+                            {expenseItems.map((it) => (
+                              <div key={it.id} className="px-3 py-2 flex items-center justify-between gap-2">
+                                <div className="min-w-0">
+                                  <span className="font-bold text-slate-800">{it.categoryName}</span>
+                                  {it.notes && <span className="text-slate-400 ml-2">({it.notes})</span>}
+                                </div>
+                                <div className="flex items-center gap-2 shrink-0">
+                                  <span className="font-mono font-bold text-rose-700">
+                                    LKR {it.amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                  </span>
+                                  {!isClosedLocked && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleRemoveExpenseItem(it.id)}
+                                      className="text-slate-400 hover:text-rose-600 font-bold px-1 cursor-pointer"
+                                      title="Remove expense"
+                                    >
+                                      ×
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+
+                      </div>
+                    </details>
+                    {isOwner && (
+                      <details className={surface + ' space-y-3'}>
+                        <summary className="min-h-11 cursor-pointer py-2 font-bold">Shift sales and cash inflows</summary>
+                        <div className="[&_.w-36]:w-24 [&_.justify-between]:flex-wrap [&_button]:min-h-11">
+                          {/* LEFT COLUMN: CASH INFLOWS (OWNER ONLY) */}
+                    {isOwner && (
+                      <div className="bg-white rounded-2xl border border-slate-200/90 p-5 space-y-4 shadow-xs">
+                        <div className="pb-3 border-b border-slate-100 flex items-center justify-between">
+                          <span className="text-xs font-bold uppercase tracking-wider text-slate-700">
+                            1. Cash Inflows (Shift Sales &amp; Float)
+                          </span>
+                          <span className="text-[11px] font-mono text-slate-400">
+                            All amounts in LKR
+                          </span>
+                        </div>
+
+                        {/* 1. Opening Drawer Float */}
+                        <div className="flex items-center justify-between gap-3 pt-1">
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <span className="font-semibold text-[15px] text-slate-900 block">
+                                Opening Float
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-500/10 text-emerald-700 border border-emerald-300 flex items-center gap-1">
+                                <span>🔒</span> Confirmed at Shift Start
+                              </span>
+                            </div>
+                            <span className="text-xs text-slate-500 block mt-0.5">
+                              Physical drawer cash verified and confirmed at shift commencement
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span className="text-xs font-bold text-slate-400">LKR</span>
+                            <input
+                              type="number"
+                              readOnly
+                              disabled
+                              value={openingFloat || 0}
+                              className="w-36 h-11 px-3 text-right font-mono text-lg font-bold tabular-nums rounded-lg bg-slate-100 text-slate-700 border border-slate-300 cursor-not-allowed select-none"
+                            />
+                          </div>
+                        </div>
+
+                        {/* 2. POS Cash Sales */}
+                        <div className="rounded-xl border border-indigo-100 bg-indigo-50/40 p-3.5 space-y-2.5">
+                          <div className="flex items-center justify-between gap-3">
+                            <div>
+                              <div className="flex items-center gap-2">
+                                <span className="font-semibold text-[15px] text-slate-900 block">
+                                  POS Cash Sales
+                                </span>
+                                {livePosBillCount > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setIsCashBillsExpanded((prev) => !prev)}
+                                    className="text-[11px] font-semibold text-indigo-700 hover:text-indigo-900 bg-indigo-100/80 hover:bg-indigo-200/80 px-2 py-0.5 rounded transition-colors inline-flex items-center gap-1 cursor-pointer"
+                                    title="Toggle cash bills breakdown"
+                                  >
+                                    {isCashBillsExpanded ? (
+                                      <>
+                                        <span>Hide bills</span>
+                                        <ChevronUp className="w-3 h-3" />
+                                      </>
+                                    ) : (
+                                      <>
+                                        <span>View {livePosBillCount} bill{livePosBillCount > 1 ? 's' : ''}</span>
+                                        <ChevronDown className="w-3 h-3" />
+                                      </>
+                                    )}
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={refreshLiveSales}
+                                  disabled={isRefreshingSales}
+                                  className="text-slate-400 hover:text-indigo-600 transition-colors p-0.5 rounded cursor-pointer disabled:opacity-50"
+                                  title="Refresh shift sales"
+                                >
+                                  <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingSales ? 'animate-spin text-indigo-600' : ''}`} />
+                                </button>
+                              </div>
+                              <span className="text-xs text-slate-500 block mt-0.5">
+                                {livePosBillCount > 0
+                                  ? `Auto-pulled from ${livePosBillCount} cash bill${livePosBillCount > 1 ? 's' : ''} in this shift${formattedShiftStartTime ? ` (since ${formattedShiftStartTime})` : ''}`
+                                  : `Auto-pulled from completed cash bills in this shift${formattedShiftStartTime ? ` (since ${formattedShiftStartTime})` : ''}`}
+                              </span>
+                              {Number(currentShift?.shiftNumber || localShift?.shiftNumber || 1) > 1 && (
+                                <span className="text-[11px] text-amber-700/90 block mt-0.5 font-medium">
+                                  Earlier bills from today belong to previous cashier handover and are accounted for in that handover.
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <span className="text-xs font-bold text-slate-400">LKR</span>
+                              <span className="w-36 h-11 px-3 flex items-center justify-end font-mono text-lg font-bold tabular-nums rounded-lg bg-indigo-50 text-indigo-900 border border-indigo-200">
+                                {declaredShiftSale.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                              </span>
+                            </div>
+                          </div>
+
+                          {/* Owner Bills Notice in Step 03 */}
+                          {(() => {
+                            const ownerBills = liveCashBills.filter((b) => b.isOwner);
+                            const ownerBillsTotal = ownerBills.reduce((sum, b) => sum + (b.cashAmount || 0), 0);
+                            if (ownerBills.length === 0) return null;
+                            return (
+                              <div className="mt-2 flex items-center gap-1.5 text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-200/90 px-2.5 py-1.5 rounded-lg shadow-2xs">
+                                <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0" />
+                                <span>
+                                  Includes {ownerBills.length} Owner-issued bill(s): LKR {ownerBillsTotal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                </span>
+                              </div>
+                            );
+                          })()}
+
+                          {/* Expandable Breakdown of Included Cash Invoices */}
+                          {isCashBillsExpanded && liveCashBills.length > 0 && (
+                            <div className="mt-2.5 pt-2.5 border-t border-indigo-100/80 space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                              {liveCashBills.map((b) => {
+                                const timeStr = (() => {
+                                  try {
+                                    return new Intl.DateTimeFormat('en-US', {
+                                      timeZone: 'Asia/Colombo',
+                                      hour: '2-digit',
+                                      minute: '2-digit',
+                                      hour12: true,
+                                    }).format(new Date(b.soldAt));
+                                  } catch {
+                                    return '';
+                                  }
+                                })();
+
+                                return (
+                                  <div
+                                    key={b.id}
+                                    className="flex items-center justify-between text-xs py-1.5 px-2.5 rounded-lg bg-white/90 border border-indigo-100 shadow-2xs font-mono"
+                                  >
+                                    <div className="flex items-center gap-2 text-slate-700">
+                                      <span className="font-semibold text-slate-900">{b.invoiceNumber}</span>
+                                      <span className="text-slate-300">•</span>
+                                      <span className="text-slate-500 text-[11px]">{timeStr}</span>
+                                      {b.isOwner && (
+                                        <span className="bg-amber-500 text-slate-950 text-[10px] font-sans px-1.5 py-0.5 rounded font-extrabold border border-amber-600">
+                                          Owner Bill
+                                        </span>
+                                      )}
+                                      {b.isSplit && (
+                                        <span className="bg-amber-100 text-amber-800 text-[10px] font-sans px-1.5 py-0.5 rounded font-medium">
+                                          Split Cash
+                                        </span>
+                                      )}
+                                    </div>
+                                    <span className="font-bold text-slate-900">
+                                      LKR {b.cashAmount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                    </span>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* 3. Special Stock Sales */}
+                        <div className="p-3.5 rounded-xl bg-purple-50/70 border border-purple-200 space-y-1.5">
+                          <div className="flex items-center justify-between gap-3">
+                            <div>
+                              <span className="font-bold text-[15px] text-purple-950 block">
+                                Special Stock Sales
+                              </span>
+                              <span className="text-xs text-purple-700 block mt-0.5">
+                                Total Special Stock sold: {modakaUnitsTotal} units (LKR {modakaSalesTotal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })})
+                              </span>
+                            </div>
+                            <span className="font-mono text-lg font-bold text-purple-900 shrink-0">
+                              + LKR {counterRetailSpecialSales.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                            </span>
+                          </div>
+                          {posBulkSpecialSalesTotal > 0 && (
+                            <div className="text-[11px] text-purple-800 bg-purple-100/70 p-2 rounded-lg font-medium">
+                              Note: LKR {posBulkSpecialSalesTotal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} of Special Stock was sold via POS Bulk and is already counted in POS Cash Sales above. Adding LKR {counterRetailSpecialSales.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} counter retail.
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Subtotal: Total Shift Cash Hero Box */}
+                        <div className="p-4 rounded-xl bg-slate-900 text-white flex items-center justify-between shadow-sm">
+                          <div>
+                            <span className="text-sm font-bold text-white block">
+                              Total Shift Cash Inflow
+                            </span>
+                            <span className="text-xs text-slate-400 block mt-0.5">
+                              Opening Float + POS Cash + Special Sales
+                            </span>
+                          </div>
+                          <span className="font-mono text-2xl font-extrabold text-emerald-400 tabular-nums">
+                            LKR {totalCashInflow.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          </span>
+                        </div>
+                      </div>
+                    )}
+
+
+                        </div>
+                      </details>
+                    )}
+                    <label className={surface + ' grid gap-1 text-sm font-semibold'}>Notes for the owner <span className="text-xs font-normal text-slate-600">Optional</span>
+                      <textarea rows={2} disabled={isClosedLocked} value={handoverNotes} onChange={e => setHandoverNotes(e.target.value)} className={field + ' py-2 font-normal'} />
+                    </label>
+                  </>
+                )}
+              </>
+            )}
+          </main>
+        </div>
+
+        <footer className="shrink-0 border-t border-[#e6e4f0] bg-white px-4 pt-2 pb-[max(.625rem,env(safe-area-inset-bottom))]">
+          <div className="mx-auto max-w-xl">
+            {!isSuccess && !reviewing && ready && step === 2 && (
+              <p aria-live="polite" className="pb-1 text-center text-sm font-bold tabular-nums">Counted: LKR {amount(totalDrawerCashCounted)}</p>
+            )}
+            {!isSuccess && !reviewing && ready && step === 1 && modakaRows.length > 0 && (
+              <p aria-live="polite" className="pb-1 text-center text-sm font-bold tabular-nums">{modakaUnitsTotal} sold · LKR {amount(modakaSalesTotal)}</p>
+            )}
+            <div className={'grid items-stretch gap-2 ' + (isSuccess ? 'grid-cols-1' : 'grid-cols-[auto_minmax(0,1fr)]')}>
+              {!isSuccess && <button type="button" disabled={isSubmitting} onClick={back} className="min-h-12 min-w-24 rounded-2xl bg-[#f1eff8] px-4 text-sm font-bold text-[#312379] disabled:opacity-45">{step === 1 && !reviewing ? 'Cancel' : 'Back'}</button>}
+              {isSuccess ? (
+                <button type="button" onClick={completeLogoutRedirect} className={primary}>Sign out now</button>
+              ) : reviewing ? (
+                <button type="button" disabled={isSubmitting} onClick={handleFinalSubmit} className={primary}>{isSubmitting ? 'Closing shift…' : 'Confirm and lock shift'}</button>
+              ) : ready && (
+                <button type="button" disabled={step === 3 && (isClosedLocked || isSubmitting || isBankDepositExceeding || !isBankDepositValid)}
+                  onClick={() => step === 1 ? setActiveTab('DENOMINATIONS') : step === 2 ? setActiveTab('SUMMARY') : setIsConfirmLockOpen(true)} className={primary}>
+                  {step === 1 ? 'Continue to cash count' : step === 2 ? 'Review cash and deposit' : isClosedLocked ? 'Already closed' : 'Review handover'}
+                  <ArrowRight className="size-4 shrink-0" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          </div>
+        </footer>
+      </div>
+    );
+  }
+
   return (
     <div className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-5 bg-black/75 backdrop-blur-sm animate-in fade-in duration-150">
       {shortageToast && (
@@ -851,23 +1408,23 @@ export function ShiftEndModal({
           <span className="text-xs sm:text-sm font-bold">{shortageToast}</span>
         </div>
       )}
-      <div className="max-w-6xl w-[95vw] max-h-[92vh] flex flex-col bg-[#F8FAFC] border border-slate-200/90 rounded-2xl shadow-2xl overflow-hidden">
+      <div className="max-w-6xl w-full max-h-[calc(100dvh-1.5rem)] sm:max-h-[calc(100dvh-2.5rem)] flex flex-col bg-[#F8FAFC] border border-slate-200/90 rounded-2xl shadow-2xl overflow-x-hidden overflow-y-auto overscroll-contain lg:overflow-hidden">
         {/* Refined Deep-Slate Executive Header */}
-        <div className="bg-[#0F172A] px-6 py-4 text-white flex items-center justify-between shrink-0 shadow-sm">
-          <div className="flex items-center gap-3.5">
-            <div className="w-10 h-10 rounded-xl bg-white/10 border border-white/15 flex items-center justify-center font-bold text-white shrink-0">
+        <div className="bg-[#0F172A] px-3 sm:px-6 py-3 sm:py-4 text-white flex items-start sm:items-center justify-between gap-2 shrink-0 shadow-sm">
+          <div className="flex items-start sm:items-center gap-2 sm:gap-3.5 min-w-0">
+            <div className="hidden sm:flex w-10 h-10 rounded-xl bg-white/10 border border-white/15 items-center justify-center font-bold text-white shrink-0">
               <Layers className="w-5 h-5 text-indigo-400" />
             </div>
             <div>
-              <div className="flex items-center gap-2.5">
-                <h3 className="text-xl font-bold tracking-tight text-white">
+              <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+                <h3 className="text-base sm:text-xl font-bold tracking-tight text-white">
                   End Shift Handover
                 </h3>
-                <span className="bg-indigo-500/20 text-indigo-300 border border-indigo-400/30 text-xs font-bold px-2.5 py-0.5 rounded-full">
+                <span className="hidden md:inline bg-indigo-500/20 text-indigo-300 border border-indigo-400/30 text-xs font-bold px-2.5 py-0.5 rounded-full">
                   Cashier: {cashierName}
                 </span>
               </div>
-              <p className="text-sm text-slate-400 mt-0.5">
+              <p className="text-xs sm:text-sm text-slate-400 mt-0.5 [overflow-wrap:anywhere]">
                 {branchName} • Cashier: <strong className="text-slate-200 font-semibold">{cashierName}</strong>
                 {formattedShiftStartTime && (
                   <span className="text-slate-400 font-normal">
@@ -888,8 +1445,8 @@ export function ShiftEndModal({
         </div>
 
         {/* 3-Step Guided Architectural Stepper */}
-        <div className="bg-white border-b border-slate-200/90 px-6 py-2.5 shrink-0">
-          <div className="grid grid-cols-3 gap-3">
+        <div className="bg-white border-b border-slate-200/90 px-2.5 sm:px-6 py-2.5 shrink-0">
+          <div className="grid grid-cols-3 gap-1.5 sm:gap-3">
             {[
               {
                 id: 'MODAKA',
@@ -920,24 +1477,25 @@ export function ShiftEndModal({
                   key={step.id}
                   type="button"
                   onClick={() => setActiveTab(step.id as any)}
-                  className={`flex items-center justify-between p-2.5 rounded-xl border text-left transition-all cursor-pointer ${isActive
+                  aria-current={isActive ? 'step' : undefined}
+                  className={`min-w-0 flex items-center justify-between p-1.5 sm:p-2.5 rounded-xl border text-left transition-all cursor-pointer ${isActive
                     ? 'bg-slate-900 text-white border-slate-900 shadow-sm'
                     : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200/90'
                     }`}
                 >
-                  <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="flex flex-col sm:flex-row items-start sm:items-center gap-1 sm:gap-2.5 min-w-0">
                     <span
-                      className={`w-6 h-6 rounded-md flex items-center justify-center font-bold text-xs shrink-0 ${isActive ? 'bg-indigo-500 text-white' : 'bg-slate-200 text-slate-700'
+                      className={`w-5 h-5 sm:w-6 sm:h-6 rounded-md flex items-center justify-center font-bold text-[10px] sm:text-xs shrink-0 ${isActive ? 'bg-indigo-500 text-white' : 'bg-slate-200 text-slate-700'
                         }`}
                     >
                       {step.stepNum}
                     </span>
                     <div className="min-w-0">
-                      <span className="font-bold text-xs sm:text-sm block truncate leading-tight">
+                      <span className="font-bold text-[11px] sm:text-sm block leading-tight [overflow-wrap:anywhere]">
                         {step.label}
                       </span>
                       <span
-                        className={`text-[11px] font-mono block truncate ${isActive ? 'text-indigo-200' : 'text-slate-500'
+                        className={`text-[10px] sm:text-[11px] font-mono block leading-tight [overflow-wrap:anywhere] ${isActive ? 'text-indigo-200' : 'text-slate-500'
                           }`}
                       >
                         {step.badge}
@@ -955,7 +1513,7 @@ export function ShiftEndModal({
         </div>
 
         {/* Modal Body */}
-        <div className="flex-1 overflow-y-auto px-6 py-5 bg-[#F8FAFC]">
+        <div className="shrink-0 lg:shrink lg:flex-1 lg:min-h-0 lg:overflow-y-auto px-3 sm:px-6 py-4 sm:py-5 bg-[#F8FAFC]">
           {isClosedLocked && (
             <div className="mb-4 p-4 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-sm flex items-center gap-3 shadow-xs">
               <Lock className="w-5 h-5 shrink-0 text-amber-600" />
@@ -1929,7 +2487,7 @@ export function ShiftEndModal({
 
         {/* Sticky Footer Bar (Guaranteed Never Clipped at Bottom) */}
         {!isSuccess && (
-          <div className="shrink-0 border-t border-slate-200/90 bg-white px-6 py-3.5 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 text-sm text-slate-700 shadow-xs">
+          <div className="shrink-0 border-t border-slate-200/90 bg-white px-3 sm:px-6 py-3.5 flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3 text-sm text-slate-700 shadow-xs">
             {/* Left: Summary Tally Pills */}
             <div className="flex items-center justify-between sm:justify-start gap-2.5 sm:gap-3 flex-wrap">
               <span className="px-3 py-1.5 rounded-lg bg-slate-100 border border-slate-300 text-slate-900 font-medium text-xs sm:text-sm">
@@ -1983,24 +2541,39 @@ export function ShiftEndModal({
                     <span>Shift Locked (Read-Only)</span>
                   </div>
                 ) : (
-                  <button
-                    type="button"
-                    onClick={() => setIsConfirmLockOpen(true)}
-                    disabled={isSubmitting || isBankDepositExceeding || !isBankDepositValid}
-                    className="min-h-[44px] px-6 py-2.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white rounded-xl text-[14px] sm:text-[15px] font-bold flex items-center justify-center gap-2 shadow-lg shadow-emerald-600/20 active:scale-95 transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-                  >
-                    {isSubmitting ? (
-                      <>
-                        <Loader2 className="w-5 h-5 animate-spin" />
-                        <span>Closing Shift...</span>
-                      </>
-                    ) : (
-                      <>
-                        <LogOut className="w-5 h-5" />
-                        <span>Submit Shift Handover &amp; Sign Out</span>
-                      </>
+                  <div className="flex flex-col items-end gap-2">
+                    {isZeroBillShift && (
+                      <label className="flex items-start gap-2 max-w-md text-left bg-amber-50 border border-amber-300 text-amber-900 rounded-xl px-3 py-2 text-[11px] font-medium cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={confirmZeroBillClose}
+                          onChange={(e) => setConfirmZeroBillClose(e.target.checked)}
+                          className="mt-0.5 rounded border-amber-400 text-amber-600 focus:ring-amber-500"
+                        />
+                        <span>
+                          <strong>0 POS Bills:</strong> This shift has 0 POS bills and LKR 0.00 sales. If opened by mistake, cancel or contact Owner to delete instead of entering a bank deposit. Check to confirm closing.
+                        </span>
+                      </label>
                     )}
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsConfirmLockOpen(true)}
+                      disabled={isSubmitting || isBankDepositExceeding || !isBankDepositValid || (isZeroBillShift && !confirmZeroBillClose)}
+                      className="min-h-[44px] px-6 py-2.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white rounded-xl text-[14px] sm:text-[15px] font-bold flex items-center justify-center gap-2 shadow-lg shadow-emerald-600/20 active:scale-95 transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                    >
+                      {isSubmitting ? (
+                        <>
+                          <Loader2 className="w-5 h-5 animate-spin" />
+                          <span>Closing Shift...</span>
+                        </>
+                      ) : (
+                        <>
+                          <LogOut className="w-5 h-5" />
+                          <span>Submit Shift Handover &amp; Sign Out</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
                 )
               )}
             </div>
@@ -2011,7 +2584,7 @@ export function ShiftEndModal({
       {/* Confirm & Lock Shift Handover Modal */}
       {isConfirmLockOpen && !isSuccess && (
         <div className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-100">
-          <div className="bg-white rounded-2xl max-w-md w-full border border-slate-200 shadow-2xl p-6 space-y-4">
+          <div className="bg-white rounded-2xl max-w-md w-full max-h-[calc(100dvh-2rem)] overflow-y-auto border border-slate-200 shadow-2xl p-4 sm:p-6 space-y-4">
             <div className="flex items-start gap-3">
               <div className="w-10 h-10 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
                 <Lock className="w-5 h-5" />
