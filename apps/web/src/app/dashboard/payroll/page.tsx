@@ -43,6 +43,7 @@ import {
 } from '../../../lib/payroll-api';
 import { PaySlipA4Modal } from '../../../components/payroll/pay-slip-a4-modal';
 import { PayslipPrintModal, type PayslipPrintData } from '../../../components/payroll/payslip-print-modal';
+import { AttendanceCalendarView } from '../../../components/payroll/attendance-calendar-view';
 import { exportPayrollCsv } from '../../../lib/payroll/payrollEngine';
 import {
   MotionPageShell,
@@ -2849,6 +2850,12 @@ function PayrollHubContent() {
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {activeTab === 'attendance' && (
+        <div className="mb-6">
+          <AttendanceCalendarView initialMonth={selectedMonth} />
         </div>
       )}
 
