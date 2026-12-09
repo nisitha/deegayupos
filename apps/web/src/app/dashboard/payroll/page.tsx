@@ -44,6 +44,7 @@ import {
 import { PaySlipA4Modal } from '../../../components/payroll/pay-slip-a4-modal';
 import { PayslipPrintModal, type PayslipPrintData } from '../../../components/payroll/payslip-print-modal';
 import { AttendanceCalendarView } from '../../../components/payroll/attendance-calendar-view';
+import { supabase } from '../../../lib/supabase';
 import { exportPayrollCsv } from '../../../lib/payroll/payrollEngine';
 import {
   MotionPageShell,
@@ -121,13 +122,46 @@ function PayrollHubContent() {
   const [shortageStatusFilter, setShortageStatusFilter] = useState<'ALL' | 'pending' | 'deducted' | 'waived' | 'deferred'>('ALL');
 
   // Modals
-  const [isAdvanceModalOpen, setIsAdvanceModalOpen] = useState(false);
+  const [isQuickAdvanceOpen, setIsQuickAdvanceOpen] = useState(false);
   const [isCsvModalOpen, setIsCsvModalOpen] = useState(false);
   const [isHolidayModalOpen, setIsHolidayModalOpen] = useState(false);
   const [editingProfile, setEditingProfile] = useState<EmployeeSalaryProfileDto | null>(null);
 
   const [printModalData, setPrintModalData] = useState<PayslipPrintData | null>(null);
   const [printBatchItems, setPrintBatchItems] = useState<PayslipPrintData[]>([]);
+  const [quickAdvEmployeeId, setQuickAdvEmployeeId] = useState('');
+  const [quickAdvDate, setQuickAdvDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [quickAdvAmount, setQuickAdvAmount] = useState('');
+  const [quickAdvBranch, setQuickAdvBranch] = useState('Dambadeniya');
+  const [quickAdvMethod, setQuickAdvMethod] = useState('Cash Drawer');
+  const [quickAdvNotes, setQuickAdvNotes] = useState('');
+  const [savingAdvance, setSavingAdvance] = useState(false);
+
+  const handleSaveSalaryAdvance = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const amt = parseFloat(quickAdvAmount);
+    if (!quickAdvEmployeeId || !Number.isFinite(amt) || amt <= 0) return;
+    setSavingAdvance(true);
+    try {
+      const { error } = await supabase.from('payroll_salary_advances').insert({
+        employee_id: quickAdvEmployeeId,
+        advance_date: quickAdvDate,
+        amount: amt,
+        branch: quickAdvBranch,
+        payment_method: quickAdvMethod,
+        notes: quickAdvNotes.trim() || null,
+      });
+      if (error) throw error;
+      setIsQuickAdvanceOpen(false);
+      setQuickAdvAmount('');
+      setQuickAdvNotes('');
+      setToastMessage({ text: `Salary advance of LKR ${amt.toFixed(2)} recorded.`, variant: 'success' });
+    } catch (err: any) {
+      setToastMessage({ text: err?.message || 'Failed to save salary advance', variant: 'error' });
+    } finally {
+      setSavingAdvance(false);
+    }
+  };
 
   // Part 2: Monthly Run & A4 Pay Slip States
   const [generatingRun, setGeneratingRun] = useState(false);
@@ -522,7 +556,7 @@ function PayrollHubContent() {
         amount: Number(advAmount),
         reason: advReason || undefined,
       });
-      setIsAdvanceModalOpen(false);
+      setIsQuickAdvanceOpen(false);
       setAdvAmount('');
       setAdvReason('');
       showToast('Salary advance recorded successfully.');
@@ -934,7 +968,7 @@ function PayrollHubContent() {
                 </div>
 
                 <button
-                  onClick={() => setIsAdvanceModalOpen(true)}
+                  onClick={() => setIsQuickAdvanceOpen(true)}
                   className="flex items-center gap-2 px-3.5 py-2 text-xs font-bold rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white shadow-lg shadow-indigo-600/30 transition cursor-pointer shrink-0"
                 >
                   <Plus className="w-4 h-4" />
@@ -1666,6 +1700,15 @@ function PayrollHubContent() {
                       </button>
                     )}
 
+                    {/* + Record Salary Advance */}
+                    <button
+                      type="button"
+                      onClick={() => setIsQuickAdvanceOpen(true)}
+                      className="px-4 py-2.5 bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold rounded-xl transition cursor-pointer flex items-center gap-2 shadow-sm"
+                    >
+                      <span>+ Record Salary Advance</span>
+                    </button>
+
                     {/* Bulk Print Payslips (Batch) */}
                     {currentRun && currentRun.items.length > 0 && (
                       <button
@@ -2158,7 +2201,7 @@ function PayrollHubContent() {
       {/* ==================================================================== */}
       {/* MODAL: RECORD SALARY ADVANCE                                         */}
       {/* ==================================================================== */}
-      {isAdvanceModalOpen && (
+      {isQuickAdvanceOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-xs">
           <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-md p-6 shadow-2xl animate-in zoom-in-95">
             <div className="flex items-center justify-between pb-4 border-b border-slate-800">
@@ -2167,7 +2210,7 @@ function PayrollHubContent() {
                 Record Staff Salary Advance
               </h3>
               <button
-                onClick={() => setIsAdvanceModalOpen(false)}
+                onClick={() => setIsQuickAdvanceOpen(false)}
                 className="text-slate-400 hover:text-white"
               >
                 <X className="w-4 h-4" />
@@ -2230,7 +2273,7 @@ function PayrollHubContent() {
               <div className="flex items-center justify-end gap-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => setIsAdvanceModalOpen(false)}
+                  onClick={() => setIsQuickAdvanceOpen(false)}
                   className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold rounded-xl transition"
                 >
                   Cancel
@@ -2881,6 +2924,112 @@ function PayrollHubContent() {
           setPrintBatchItems([]);
         }}
       />
+
+      {isQuickAdvanceOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSaveSalaryAdvance}
+            className="bg-white w-full max-w-md rounded-2xl border border-slate-200 shadow-2xl p-5 space-y-4 text-slate-900"
+          >
+            <h4 className="text-sm font-bold text-slate-900 border-b border-slate-100 pb-2">
+              Record Salary Advance
+            </h4>
+            <div className="space-y-3 text-xs">
+              <label className="block space-y-1">
+                <span className="font-semibold text-slate-600">Employee</span>
+                <select
+                  required
+                  value={quickAdvEmployeeId}
+                  onChange={(e) => setQuickAdvEmployeeId(e.target.value)}
+                  className="w-full px-2.5 py-2 rounded-lg border border-slate-200"
+                >
+                  <option value="">Select Employee...</option>
+                  {(currentRun?.items || []).map((it: any) => (
+                    <option key={it.userId || it.id} value={it.userId || it.id}>
+                      {it.employeeName || it.full_name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <div className="grid grid-cols-2 gap-3">
+                <label className="block space-y-1">
+                  <span className="font-semibold text-slate-600">Date</span>
+                  <input
+                    type="date"
+                    required
+                    value={quickAdvDate}
+                    onChange={(e) => setQuickAdvDate(e.target.value)}
+                    className="w-full px-2.5 py-2 rounded-lg border border-slate-200 font-mono"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="font-semibold text-slate-600">Amount (LKR)</span>
+                  <input
+                    type="number"
+                    min="1"
+                    step="0.01"
+                    required
+                    value={quickAdvAmount}
+                    onChange={(e) => setQuickAdvAmount(e.target.value)}
+                    className="w-full px-2.5 py-2 rounded-lg border border-slate-200 font-mono"
+                  />
+                </label>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <label className="block space-y-1">
+                  <span className="font-semibold text-slate-600">Branch</span>
+                  <select
+                    value={quickAdvBranch}
+                    onChange={(e) => setQuickAdvBranch(e.target.value)}
+                    className="w-full px-2.5 py-2 rounded-lg border border-slate-200"
+                  >
+                    <option value="Alawwa">Alawwa</option>
+                    <option value="Dambadeniya">Dambadeniya</option>
+                    <option value="Giriulla">Giriulla</option>
+                  </select>
+                </label>
+                <label className="block space-y-1">
+                  <span className="font-semibold text-slate-600">Payment Method</span>
+                  <select
+                    value={quickAdvMethod}
+                    onChange={(e) => setQuickAdvMethod(e.target.value)}
+                    className="w-full px-2.5 py-2 rounded-lg border border-slate-200"
+                  >
+                    <option value="Cash Drawer">Cash Drawer</option>
+                    <option value="Bank Transfer">Bank Transfer</option>
+                  </select>
+                </label>
+              </div>
+              <label className="block space-y-1">
+                <span className="font-semibold text-slate-600">Notes</span>
+                <input
+                  type="text"
+                  value={quickAdvNotes}
+                  onChange={(e) => setQuickAdvNotes(e.target.value)}
+                  placeholder="Optional note..."
+                  className="w-full px-2.5 py-2 rounded-lg border border-slate-200"
+                />
+              </label>
+            </div>
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setIsQuickAdvanceOpen(false)}
+                className="px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-600 hover:bg-slate-100 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingAdvance}
+                className="px-4 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                {savingAdvance ? 'Saving...' : 'Save Advance'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </MotionPageShell>
   );
 }
