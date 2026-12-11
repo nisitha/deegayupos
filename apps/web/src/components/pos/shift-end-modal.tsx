@@ -489,6 +489,50 @@ export function ShiftEndModal({
   }, [totalDrawerCashCounted, expectedCash]);
 
   useEffect(() => {
+    if (!isOpen || !activeShift?.id || !activeShift?.branchId || !activeShift?.startedAt) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const { data: soldRows } = await supabase
+          .from('sale_items')
+          .select('quantity, products!inner(sku), sales!inner(branch_id, created_at, status)')
+          .eq('sales.branch_id', activeShift.branchId)
+          .gte('sales.created_at', activeShift.startedAt)
+          .neq('sales.status', 'VOIDED')
+          .in('products.sku', ['SKU-1805', 'SKU-108', 'SKU-3268', 'SKU-105', 'SKU-3252', 'SKU-3325', 'SKU-3321', 'SKU-3377']);
+
+        if (cancelled || !soldRows || soldRows.length === 0) return;
+
+        const qtyBySku: Record<string, number> = {};
+        for (const r of soldRows as any[]) {
+          const prod = Array.isArray(r.products) ? r.products[0] : r.products;
+          let sku = prod?.sku || '';
+          if (sku === 'SKU-3321') sku = 'SKU-3325';
+          if (!sku) continue;
+          qtyBySku[sku] = (qtyBySku[sku] || 0) + Number(r.quantity || 0);
+        }
+
+        setModakaRows((prev) =>
+          prev.map((row) => {
+            const posQty = qtyBySku[row.productSku || ''] || 0;
+            if (posQty <= 0) return row;
+            const nextSold = Math.max(row.soldQty || 0, posQty);
+            return {
+              ...row,
+              soldQty: nextSold,
+            };
+          })
+        );
+      } catch (err) {
+        console.warn('[ShiftEndModal] Special stock POS sync note:', err);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, activeShift?.id, activeShift?.branchId, activeShift?.startedAt]);
+
+  useEffect(() => {
     if (isOpen) {
       supabase
         .from('expense_categories')
