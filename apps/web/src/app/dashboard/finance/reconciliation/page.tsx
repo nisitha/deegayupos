@@ -547,17 +547,20 @@ export default function CashReconciliationPage() {
     const newBanked = Math.max(0, Math.round((parseFloat(editingBankedValue) || 0) * 100) / 100);
     setSavingBankedShift(true);
     try {
+      const oldBanked = Number(sh.banked_amount || 0);
+      const currentRemaining = Number(sh.counted_remaining_drawer_cash ?? sh.closing_drawer_float ?? 0);
       const shiftInflow =
         (sh.opening_float || 0) + (sh.pos_cash_sales || 0) + (sh.modaka_total_amount || 0);
+      const expenses = (sh.goods_purchased_paid || 0) + (sh.other_expenses || 0);
+      let newRemaining = currentRemaining;
+      if (newBanked > oldBanked && newBanked + currentRemaining > shiftInflow - expenses) {
+        newRemaining = Math.max(0, Math.round((currentRemaining - (newBanked - oldBanked)) * 100) / 100);
+      }
       const newExpectedDrawer = Math.max(
         0,
-        Math.round(
-          (shiftInflow - (sh.goods_purchased_paid || 0) - (sh.other_expenses || 0) - newBanked) *
-            100
-        ) / 100
+        Math.round((shiftInflow - expenses - newBanked) * 100) / 100
       );
-      const countedDrawer = sh.counted_remaining_drawer_cash ?? sh.closing_drawer_float ?? 0;
-      const newVariance = Math.round((countedDrawer - newExpectedDrawer) * 100) / 100;
+      const newVariance = Math.round((newRemaining - newExpectedDrawer) * 100) / 100;
       const newTallyStatus =
         Math.abs(newVariance) < 0.01 ? 'balanced' : newVariance > 0 ? 'excess' : 'shortage';
       const newSalaryDeduction = newVariance < 0 ? Math.abs(newVariance) : 0;
@@ -572,6 +575,9 @@ export default function CashReconciliationPage() {
         .from('cashier_shifts')
         .update({
           banked_amount: newBanked,
+          counted_remaining_drawer_cash: newRemaining,
+          closing_drawer_float: newRemaining,
+          closing_float: newRemaining,
           expected_remaining_drawer_cash: newExpectedDrawer,
           cash_variance: newVariance,
           tally_status: newTallyStatus,
@@ -590,6 +596,9 @@ export default function CashReconciliationPage() {
             ? {
                 ...row,
                 banked_amount: newBanked,
+                counted_remaining_drawer_cash: newRemaining,
+                closing_drawer_float: newRemaining,
+                closing_float: newRemaining,
                 expected_remaining_drawer_cash: newExpectedDrawer,
                 cash_variance: newVariance,
                 tally_status: newTallyStatus,

@@ -495,7 +495,7 @@ export function ShiftEndModal({
       try {
         const { data: soldRows } = await supabase
           .from('sale_items')
-          .select('quantity, products!inner(sku), sales!inner(branch_id, created_at, status)')
+          .select('quantity, unit_price, products!inner(sku, retail_price), sales!inner(branch_id, created_at, status)')
           .eq('sales.branch_id', activeShift.branchId)
           .gte('sales.created_at', activeShift.startedAt)
           .neq('sales.status', 'VOIDED')
@@ -509,7 +509,10 @@ export function ShiftEndModal({
           let sku = prod?.sku || '';
           if (sku === 'SKU-3321') sku = 'SKU-3325';
           if (!sku) continue;
-          qtyBySku[sku] = (qtyBySku[sku] || 0) + Number(r.quantity || 0);
+          const unitRate = Number(prod?.retail_price || 250);
+          const itemPrice = Number(r.unit_price || 0);
+          const multiplier = unitRate > 0 && itemPrice >= unitRate * 20 ? 25 : 1;
+          qtyBySku[sku] = (qtyBySku[sku] || 0) + Number(r.quantity || 0) * multiplier;
         }
 
         setModakaRows((prev) =>
