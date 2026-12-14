@@ -79,6 +79,7 @@ const MENU_SECTIONS: SidebarMenuSection[] = [
       { name: 'Cash Reconciliation', href: '/dashboard/finance/reconciliation', icon: Banknote, badge: 'Daily' },
       { name: 'Payroll & HR', href: '/dashboard/payroll', icon: Coins, badge: 'HR' },
       { name: 'Special Sales & Stock Summary', href: '/dashboard/finance/modaka', icon: FileSpreadsheet, badge: 'A-F' },
+      { name: 'Special Stock Report', href: '/dashboard/finance/modaka/report', icon: FileSpreadsheet },
       { name: 'Reports Suite', href: '/dashboard/reports', icon: BarChart3, badge: '30' },
       { name: 'Revenue Desk', href: '/dashboard/finance/revenue', icon: Receipt },
       { name: 'Tax Engine', href: '/dashboard/finance/tax', icon: FileText },
@@ -113,6 +114,8 @@ export function PosSidebar() {
 
   const [isCollapsed, setIsCollapsed] = useState<boolean>(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const mobileMenuRef = useRef<HTMLDivElement>(null);
+  const mobileCloseRef = useRef<HTMLButtonElement>(null);
 
   const isPosPage = pathname === '/dashboard/pos' || pathname?.startsWith('/dashboard/pos');
 
@@ -165,6 +168,36 @@ export function PosSidebar() {
     window.addEventListener('keydown', handleGlobalCmdK);
     return () => window.removeEventListener('keydown', handleGlobalCmdK);
   }, []);
+
+
+  useEffect(() => {
+    const landscapePhone = matchMedia('(max-width: 950px) and (max-height: 500px) and (pointer: coarse)');
+    const canShowMenu = () => window.innerWidth < 768 || landscapePhone.matches;
+    if (!mobileDrawerOpen || !canShowMenu()) return;
+    const prior = document.activeElement as HTMLElement | null;
+    mobileCloseRef.current?.focus();
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') { event.preventDefault(); setMobileDrawerOpen(false); return; }
+      if (event.key !== 'Tab') return;
+      const items = [...(mobileMenuRef.current?.querySelectorAll<HTMLElement>('button:not([disabled]), a[href], input:not([disabled])') ?? [])].filter((item) => item.getClientRects().length);
+      const first = items[0];
+      const last = items.at(-1);
+      if (!first || !last) return;
+      const outside = !mobileMenuRef.current?.contains(document.activeElement);
+      if (event.shiftKey && (document.activeElement === first || outside)) { event.preventDefault(); last.focus(); }
+      if (!event.shiftKey && (document.activeElement === last || outside)) { event.preventDefault(); first.focus(); }
+    };
+    const closeOnDesktop = () => { if (!canShowMenu()) setMobileDrawerOpen(false); };
+    window.addEventListener('resize', closeOnDesktop);
+    landscapePhone.addEventListener('change', closeOnDesktop);
+    window.addEventListener('keydown', handleKey);
+    return () => {
+      window.removeEventListener('keydown', handleKey);
+      window.removeEventListener('resize', closeOnDesktop);
+      landscapePhone.removeEventListener('change', closeOnDesktop);
+      if (prior?.isConnected && prior.getClientRects().length) prior.focus();
+    };
+  }, [mobileDrawerOpen]);
 
   const handleLogout = () => {
     performAppLogout(router);
@@ -283,7 +316,7 @@ export function PosSidebar() {
     <>
       {/* Mobile Slide-Over Navigation Drawer (< md screens) */}
       {mobileDrawerOpen && (
-        <div className="fixed inset-0 z-50 md:hidden flex animate-in fade-in duration-200">
+        <div className="deegayu-phone-menu fixed inset-0 z-50 md:hidden flex items-end sm:items-stretch animate-in fade-in duration-200">
           {/* Backdrop Tap-to-Close */}
           <div
             onClick={() => setMobileDrawerOpen(false)}
@@ -292,12 +325,13 @@ export function PosSidebar() {
           />
 
           {/* Slide-over Content Surface */}
-          <div className="relative w-[280px] max-w-[85vw] bg-[#0B1437] border-r border-slate-800 h-full flex flex-col justify-between z-10 shadow-2xl animate-in slide-in-from-left duration-250 select-none">
+          <div ref={mobileMenuRef} role="dialog" aria-modal="true" aria-label="App menu" className="deegayu-phone-menu-panel relative z-10 flex max-h-[90dvh] w-full flex-col overflow-hidden rounded-t-[1.75rem] border border-slate-800 bg-[#0B1437] shadow-2xl sm:h-full sm:max-h-none sm:w-[280px] sm:rounded-none">
+            <div className="mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-slate-600 sm:hidden" aria-hidden="true" />
             {/* Header with Close Button */}
-            <div className="p-4 pb-3 border-b border-slate-800/60">
+            <div className="shrink-0 p-4 pb-3 border-b border-slate-800/60">
               <div className="flex items-center justify-between">
                 <Link
-                  href="/dashboard"
+                  href={isOwner ? "/dashboard" : "/dashboard/pos"}
                   prefetch={false}
                   onClick={() => setMobileDrawerOpen(false)}
                   className="flex items-center gap-2.5 group min-w-0"
@@ -327,8 +361,8 @@ export function PosSidebar() {
                 <button
                   type="button"
                   onClick={() => setMobileDrawerOpen(false)}
-                  className="w-9 h-9 rounded-xl bg-white/5 hover:bg-white/10 text-slate-400 hover:text-white flex items-center justify-center transition-colors cursor-pointer shrink-0 ml-1"
-                  aria-label="Close navigation menu"
+                  className="w-11 h-11 rounded-xl bg-white/5 hover:bg-white/10 text-slate-400 hover:text-white flex items-center justify-center transition-colors cursor-pointer shrink-0 ml-1"
+                  aria-label="Close navigation menu" ref={mobileCloseRef}
                 >
                   <X className="w-5 h-5" />
                 </button>
@@ -361,7 +395,7 @@ export function PosSidebar() {
             </div>
 
             {/* Menu Items */}
-            <div className="flex-1 overflow-y-auto px-3 py-3 space-y-4 no-scrollbar">
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-3 space-y-4 no-scrollbar">
               {filteredSections.map((section) => (
                 <div key={section.title}>
                   <div className="text-[11px] font-semibold tracking-wider text-slate-400/80 mb-2 px-3 uppercase">
@@ -416,7 +450,7 @@ export function PosSidebar() {
             </div>
 
             {/* Bottom User Card & Logout */}
-            <div className="p-3 border-t border-white/10 bg-white/[0.02]">
+            <div className="shrink-0 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] border-t border-white/10 bg-white/[0.02]">
               <div className="flex items-center justify-between p-2 rounded-xl bg-white/[0.04]">
                 <div className="flex items-center gap-2.5 min-w-0">
                   <div className="w-9 h-9 rounded-full bg-gradient-to-tr from-[#5B46F6] to-[#7052FF] text-white font-bold text-sm flex items-center justify-center shrink-0 shadow-xs border border-white/10">
@@ -448,7 +482,7 @@ export function PosSidebar() {
 
       {/* Desktop / Tablet Sidebar (>= md screens) */}
       <aside
-        className={`hidden md:flex ${
+        className={`deegayu-desktop-sidebar hidden md:flex ${
           isCollapsed ? 'w-[68px]' : 'w-64'
         } bg-[#0B1437] border-r border-slate-800/80 flex-col justify-between h-full shrink-0 select-none z-30 transition-all duration-200`}
       >
