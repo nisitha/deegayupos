@@ -516,6 +516,58 @@ export default function CashReconciliationPage() {
   const [editingBankedShiftId, setEditingBankedShiftId] = useState<string | null>(null);
   const [editingBankedValue, setEditingBankedValue] = useState<string>('');
   const [savingBankedShift, setSavingBankedShift] = useState<boolean>(false);
+  const [editingGoodsShiftId, setEditingGoodsShiftId] = useState<string | null>(null);
+  const [editingGoodsValue, setEditingGoodsValue] = useState<string>('');
+  const [savingGoodsShift, setSavingGoodsShift] = useState<boolean>(false);
+
+  const handleSaveGoodsPurchased = async (sh: any) => {
+    const newGoods = Math.max(0, Math.round((parseFloat(editingGoodsValue) || 0) * 100) / 100);
+    setSavingGoodsShift(true);
+    try {
+      const shiftInflow =
+        (sh.opening_float || 0) + (sh.pos_cash_sales || 0) + (sh.modaka_total_amount || 0);
+      const newExpectedDrawer = Math.max(
+        0,
+        Math.round((shiftInflow - newGoods - (sh.other_expenses || 0) - (sh.banked_amount || 0)) * 100) / 100
+      );
+      const countedDrawer = sh.counted_remaining_drawer_cash ?? sh.closing_drawer_float ?? 0;
+      const newVariance = Math.round((countedDrawer - newExpectedDrawer) * 100) / 100;
+      const newTallyStatus =
+        Math.abs(newVariance) < 0.01 ? 'balanced' : newVariance > 0 ? 'excess' : 'shortage';
+
+      const { error } = await supabase
+        .from('cashier_shifts')
+        .update({
+          goods_purchased_paid: newGoods,
+          expected_remaining_drawer_cash: newExpectedDrawer,
+          cash_variance: newVariance,
+          tally_status: newTallyStatus,
+        })
+        .eq('id', sh.id);
+
+      if (error) throw error;
+
+      setWorksheetData((prev: any) => ({
+        ...prev,
+        shifts: (prev.shifts || []).map((row: any) =>
+          row.id === sh.id
+            ? {
+                ...row,
+                goods_purchased_paid: newGoods,
+                expected_remaining_drawer_cash: newExpectedDrawer,
+                cash_variance: newVariance,
+                tally_status: newTallyStatus,
+              }
+            : row
+        ),
+      }));
+      setEditingGoodsShiftId(null);
+    } catch (err: any) {
+      alert(err?.message || 'Failed to update goods purchased');
+    } finally {
+      setSavingGoodsShift(false);
+    }
+  };
   const [deletingShiftModal, setDeletingShiftModal] = useState<any | null>(null);
   const [deletingShiftBusy, setDeletingShiftBusy] = useState<boolean>(false);
 
@@ -2359,9 +2411,52 @@ export default function CashReconciliationPage() {
                           </div>
                           <div className="flex items-center justify-between gap-2">
                             <span className="text-slate-400">Goods Purchased Paid Out:</span>
-                            <span className="font-mono font-bold text-rose-300 whitespace-nowrap shrink-0 text-right">
-                              - LKR {(sh.goods_purchased_paid || 0).toLocaleString('en-LK', { minimumFractionDigits: 2 })}
-                            </span>
+                            {isOwner && sh.status === 'closed' && editingGoodsShiftId === sh.id ? (
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="0.01"
+                                  value={editingGoodsValue}
+                                  onChange={(e) => setEditingGoodsValue(e.target.value)}
+                                  className="w-24 px-1.5 py-0.5 text-xs font-mono font-bold text-slate-900 bg-yellow-50 border border-yellow-300 rounded text-right focus:outline-none focus:border-amber-500"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={savingGoodsShift}
+                                  onClick={() => handleSaveGoodsPurchased(sh)}
+                                  className="px-2 py-0.5 text-[10px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded cursor-pointer disabled:opacity-50"
+                                >
+                                  {savingGoodsShift ? '...' : 'Save'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingGoodsShiftId(null)}
+                                  className="px-1.5 py-0.5 text-[10px] font-semibold bg-slate-700 hover:bg-slate-600 text-slate-200 rounded cursor-pointer"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            ) : (
+                              <div className="flex items-center gap-2">
+                                <span className="font-mono font-bold text-rose-300 whitespace-nowrap shrink-0 text-right">
+                                  - LKR {(sh.goods_purchased_paid || 0).toLocaleString('en-LK', { minimumFractionDigits: 2 })}
+                                </span>
+                                {isOwner && sh.status === 'closed' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingGoodsShiftId(sh.id);
+                                      setEditingGoodsValue(String(sh.goods_purchased_paid || 0));
+                                    }}
+                                    className="px-1.5 py-0.5 text-[10px] font-semibold bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 rounded cursor-pointer"
+                                    title="Edit Goods Purchased Paid Out"
+                                  >
+                                    Edit
+                                  </button>
+                                )}
+                              </div>
+                            )}
                           </div>
                           <div className="flex items-center justify-between gap-2">
                             <span className="text-slate-400">Other Expenses:</span>
