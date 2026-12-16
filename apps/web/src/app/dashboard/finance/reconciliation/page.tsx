@@ -678,8 +678,26 @@ export default function CashReconciliationPage() {
         ? shifts
         : shifts.filter((s) => s.branch_id === activeBranchFilter);
 
-    // 1. Total Cash Inflow: Opening Float + POS Cash Sales + Special Stock Sales
-    let totalOpeningFloat = filteredShifts.reduce((sum, s) => sum + (s.opening_float || 0), 0);
+    // Group filteredShifts by branch_id ordered chronologically (started_at ascending)
+    const shiftsByBranch = new Map<string, typeof filteredShifts>();
+    for (const s of filteredShifts) {
+      const bId = s.branch_id || 'UNKNOWN';
+      const arr = shiftsByBranch.get(bId) || [];
+      arr.push(s);
+      shiftsByBranch.set(bId, arr);
+    }
+
+    // 1. Total Cash Inflow: First shift Opening Float per branch + all POS Cash Sales + all Special Stock Sales
+    let totalOpeningFloat = 0;
+    let totalCountedRemaining = 0;
+    for (const arr of shiftsByBranch.values()) {
+      const sorted = [...arr].sort((a, b) =>
+        String(a.started_at || '').localeCompare(String(b.started_at || ''))
+      );
+      totalOpeningFloat += Number(sorted[0]?.opening_float || 0);
+      const last = sorted[sorted.length - 1];
+      totalCountedRemaining += Number(last?.counted_remaining_drawer_cash ?? last?.counted_drawer_cash ?? 0);
+    }
     let totalPosCash = filteredShifts.reduce((sum, s) => sum + (s.pos_cash_sales || 0), 0);
     let totalSpecialSales = filteredShifts.reduce((sum, s) => sum + (s.modaka_total_amount || 0), 0);
 
@@ -698,11 +716,7 @@ export default function CashReconciliationPage() {
     const totalOtherExpenses = filteredShifts.reduce((sum, s) => sum + (s.other_expenses || 0), 0);
     const totalPaidOut = totalBanked + totalGoodsPaid + totalOtherExpenses;
 
-    // 3. Counted Remaining Drawer: Physical notes counted (carried forward to next shift)
-    const totalCountedRemaining = filteredShifts.reduce(
-      (sum, s) => sum + (s.counted_remaining_drawer_cash || s.counted_drawer_cash || 0),
-      0
-    );
+    // 3. Counted Remaining Drawer: Latest shift physical notes counted per branch (carried forward)
 
     // 4. Staff Salary Deductions (Shortages)
     const shortageShifts = filteredShifts.filter((s) => (s.cash_variance || 0) < -0.01);
