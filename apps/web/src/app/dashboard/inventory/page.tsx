@@ -761,34 +761,18 @@ export default function BranchInventoryAnalyticsPage() {
         newQtyOnHand = qty;
       }
 
-      // 1. Check if stock_levels record exists
-      const { data: existingSl } = await supabase
-        .from('stock_levels')
-        .select('id')
-        .eq('product_id', adjustItem.id)
-        .eq('warehouse_id', wh.id);
-
-      if (existingSl && existingSl.length > 0) {
-        const { error: upErr } = await supabase
-          .from('stock_levels')
-          .update({
-            quantity_on_hand: newQtyOnHand,
-            updated_at: new Date().toISOString(),
-          })
-          .eq('product_id', adjustItem.id)
-          .eq('warehouse_id', wh.id);
-
-        if (upErr) throw upErr;
-      } else {
-        const { error: inErr } = await supabase.from('stock_levels').insert({
+      const { error: upErr } = await supabase.from('stock_levels').upsert(
+        {
           product_id: adjustItem.id,
           warehouse_id: wh.id,
+          branch_id: adjustBranchId,
           quantity_on_hand: newQtyOnHand,
           tenant_id: tenant?.id || '0fef1423-5d89-4147-8af8-17c7e641c88a',
           updated_at: new Date().toISOString(),
-        });
-        if (inErr) throw inErr;
-      }
+        },
+        { onConflict: 'warehouse_id,product_id' }
+      );
+      if (upErr) throw upErr;
 
       // 2. Immediate local UI state update
       setAllItems((prev) =>
@@ -1578,33 +1562,33 @@ export default function BranchInventoryAnalyticsPage() {
           {/* 7-Row Special Stock Ledger Table */}
           <div className="bg-slate-950/60 rounded-xl border border-indigo-500/20 overflow-hidden">
             <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-[#0F172A] text-white uppercase tracking-wider text-[11px] font-semibold border-b border-slate-800">
-                  <tr>
-                    <th className="px-4 py-3">SKU</th>
-                    <th className="px-4 py-3">Special Item Name</th>
-                    <th className="px-4 py-3 text-right">Branch Stock</th>
-                    <th className="px-4 py-3 text-right">Rate (LKR)</th>
-                    <th className="px-4 py-3 text-right">Stock Valuation</th>
-                    <th className="px-4 py-3 text-center">Status</th>
-                    <th className="px-4 py-3 text-right">Actions</th>
+              <table className="deegayu-card-list w-full text-left text-xs" role="table">
+                <thead className="bg-[#0F172A] text-white uppercase tracking-wider text-[11px] font-semibold border-b border-slate-800" role="rowgroup">
+                  <tr role="row">
+                    <th className="px-4 py-3" role="columnheader">SKU</th>
+                    <th className="px-4 py-3" role="columnheader">Special Item Name</th>
+                    <th className="px-4 py-3 text-right" role="columnheader">Branch Stock</th>
+                    <th className="px-4 py-3 text-right" role="columnheader">Rate (LKR)</th>
+                    <th className="px-4 py-3 text-right" role="columnheader">Stock Valuation</th>
+                    <th className="px-4 py-3 text-center" role="columnheader">Status</th>
+                    <th className="px-4 py-3 text-right" role="columnheader">Actions</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-indigo-900/30 text-slate-200">
+                <tbody className="divide-y divide-indigo-900/30 text-slate-200" role="rowgroup">
                   {liveSpecialStockRows.map((item) => (
-                    <tr key={item.sku} className="hover:bg-white/5 transition">
-                      <td className="px-4 py-3 font-mono font-bold text-purple-300">{item.sku}</td>
-                      <td className="px-4 py-3 font-semibold text-white">{item.name}</td>
-                      <td className="px-4 py-3 text-right font-mono font-bold text-sm">
+                    <tr key={item.sku} className="hover:bg-white/5 transition" data-phone-record="" role="row">
+                      <td className="px-4 py-3 font-mono font-bold text-purple-300" data-phone-field="SKU" role="cell">{item.sku}</td>
+                      <td className="px-4 py-3 font-semibold text-white" data-phone-field="Product" role="cell">{item.name}</td>
+                      <td className="px-4 py-3 text-right font-mono font-bold text-sm" data-phone-field="Branch stock" role="cell">
                         {item.unitsOnHand.toLocaleString()}
                       </td>
-                      <td className="px-4 py-3 text-right font-mono text-slate-300">
+                      <td className="px-4 py-3 text-right font-mono text-slate-300" data-phone-field="Rate" role="cell">
                         Rs. {item.rate.toFixed(2)}
                       </td>
-                      <td className="px-4 py-3 text-right font-mono font-extrabold text-white">
+                      <td className="px-4 py-3 text-right font-mono font-extrabold text-white" data-phone-field="Stock value" role="cell">
                         {formatCurrency(item.totalValue)}
                       </td>
-                      <td className="px-4 py-3 text-center">
+                      <td className="px-4 py-3 text-center" data-phone-field="Status" role="cell">
                         {item.status === 'HEALTHY' && (
                           <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
                             Healthy
@@ -1621,7 +1605,7 @@ export default function BranchInventoryAnalyticsPage() {
                           </span>
                         )}
                       </td>
-                      <td className="px-4 py-3 text-right">
+                      <td className="px-4 py-3 text-right" data-phone-field="Actions" role="cell">
                         <button
                           onClick={() => {
                             const foundItem = allItems.find(
@@ -1801,23 +1785,23 @@ export default function BranchInventoryAnalyticsPage() {
 
           {/* Inventory Table */}
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-[#0F172A] text-white uppercase tracking-wider text-[11px] font-semibold border-b border-slate-800">
-                <tr>
-                  <th className="px-4 py-3.5">Product & SKU</th>
-                  <th className="px-4 py-3.5">Branch / Warehouse</th>
-                  <th className="px-4 py-3.5 text-right">Quantity on Hand</th>
-                  <th className="px-4 py-3.5 text-right">Cost (LKR)</th>
-                  <th className="px-4 py-3.5 text-right">Retail (LKR)</th>
-                  <th className="px-4 py-3.5 text-right">Total Valuation</th>
-                  <th className="px-4 py-3.5 text-center">Status</th>
+            <table className="deegayu-card-list w-full text-left text-xs" role="table">
+              <thead className="bg-[#0F172A] text-white uppercase tracking-wider text-[11px] font-semibold border-b border-slate-800" role="rowgroup">
+                <tr role="row">
+                  <th className="px-4 py-3.5" role="columnheader">Product & SKU</th>
+                  <th className="px-4 py-3.5" role="columnheader">Branch / Warehouse</th>
+                  <th className="px-4 py-3.5 text-right" role="columnheader">Quantity on Hand</th>
+                  <th className="px-4 py-3.5 text-right" role="columnheader">Cost (LKR)</th>
+                  <th className="px-4 py-3.5 text-right" role="columnheader">Retail (LKR)</th>
+                  <th className="px-4 py-3.5 text-right" role="columnheader">Total Valuation</th>
+                  <th className="px-4 py-3.5 text-center" role="columnheader">Status</th>
                   {(activeTab === 'low' || activeTab === 'out') && (
-                    <th className="px-4 py-3.5 text-right text-amber-700">Suggested Reorder</th>
+                    <th className="px-4 py-3.5 text-right text-amber-700" role="columnheader">Suggested Reorder</th>
                   )}
-                  <th className="px-4 py-3.5 text-right">Actions</th>
+                  <th className="px-4 py-3.5 text-right" role="columnheader">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 text-slate-800">
+              <tbody className="divide-y divide-slate-100 text-slate-800" role="rowgroup">
                 {loading ? (
                   <tr>
                     <td colSpan={9} className="px-4 py-12 text-center text-slate-400">
@@ -1842,9 +1826,9 @@ export default function BranchInventoryAnalyticsPage() {
                     const retailVal = item.quantityOnHand * item.retailPrice;
 
                     return (
-                      <tr key={`${item.warehouseId}-${item.id}`} className="hover:bg-slate-50/80 transition">
+                      <tr key={`${item.warehouseId}-${item.id}`} className="hover:bg-slate-50/80 transition" data-phone-record="" role="row">
                         {/* Product & SKU */}
-                        <td className="px-4 py-3.5">
+                        <td className="px-4 py-3.5" role="cell" data-phone-field="">
                           <div className="font-bold text-slate-900 leading-tight">{item.name}</div>
                           <div className="flex items-center gap-2 mt-0.5 text-[11px] text-slate-500">
                             <span className="font-mono font-medium text-slate-600">{item.sku}</span>
@@ -1856,13 +1840,13 @@ export default function BranchInventoryAnalyticsPage() {
                         </td>
 
                         {/* Branch */}
-                        <td className="px-4 py-3.5">
+                        <td className="px-4 py-3.5" role="cell" data-phone-field="Warehouse">
                           <div className="font-semibold text-slate-800">{item.branchName}</div>
                           <div className="text-[10px] text-slate-400">Active Stock Hub</div>
                         </td>
 
                         {/* Quantity on Hand */}
-                        <td className="px-4 py-3.5 text-right font-mono">
+                        <td className="px-4 py-3.5 text-right font-mono" role="cell" data-phone-field="On hand">
                           <div className="font-black text-sm text-slate-900">
                             {formatUnits(item.quantityOnHand, item.unit)}
                           </div>
@@ -1884,22 +1868,22 @@ export default function BranchInventoryAnalyticsPage() {
                         </td>
 
                         {/* Cost Price */}
-                        <td className="px-4 py-3.5 text-right font-mono text-slate-600">
+                        <td className="px-4 py-3.5 text-right font-mono text-slate-600" role="cell" data-phone-field="Cost">
                           Rs. {item.costPrice.toFixed(2)}
                         </td>
 
                         {/* Retail Price */}
-                        <td className="px-4 py-3.5 text-right font-mono font-semibold text-slate-900">
+                        <td className="px-4 py-3.5 text-right font-mono font-semibold text-slate-900" role="cell" data-phone-field="Retail price">
                           Rs. {item.retailPrice.toFixed(2)}
                         </td>
 
                         {/* Total Valuation */}
-                        <td className="px-4 py-3.5 text-right font-mono font-extrabold text-slate-900">
+                        <td className="px-4 py-3.5 text-right font-mono font-extrabold text-slate-900" role="cell" data-phone-field="Value">
                           {formatCurrency(retailVal)}
                         </td>
 
                         {/* Status Badge */}
-                        <td className="px-4 py-3.5 text-center">
+                        <td className="px-4 py-3.5 text-center" role="cell" data-phone-field="Status">
                           {item.stockStatus === 'HEALTHY' && (
                             <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
                               Healthy
@@ -1924,13 +1908,13 @@ export default function BranchInventoryAnalyticsPage() {
 
                         {/* Suggested Reorder Qty */}
                         {(activeTab === 'low' || activeTab === 'out') && (
-                          <td className="px-4 py-3.5 text-right font-mono font-bold text-amber-800">
+                          <td className="px-4 py-3.5 text-right font-mono font-bold text-amber-800" role="cell" data-phone-field="Suggested reorder">
                             +{item.suggestedReorderQty} units
                           </td>
                         )}
 
                         {/* Inline Pro Adjustment Action */}
-                        <td className="px-4 py-3.5 text-right">
+                        <td className="px-4 py-3.5 text-right" role="cell" data-phone-field="Actions">
                           <button
                             onClick={() => handleOpenAdjustment(item, item.branchId)}
                             className="inline-flex items-center gap-1 px-2.5 py-1 bg-slate-100 hover:bg-indigo-50 hover:text-indigo-600 active:bg-indigo-100 text-slate-700 rounded text-xs font-semibold transition cursor-pointer"

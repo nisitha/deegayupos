@@ -1,5 +1,6 @@
 'use client';
 
+import { DeegayuTaskLayer } from "../../../components/layout/deegayu-task-layer";
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   Banknote,
@@ -885,9 +886,9 @@ export default function PurchasesPage() {
             .eq('product_id', item.productId)
             .maybeSingle();
 
+          const currentQty = Number(existingStock?.quantity_on_hand || 0);
+          const newOnHand = currentQty + Number(item.receivedQuantity);
           if (existingStock) {
-            const currentQty = Number(existingStock.quantity_on_hand || 0);
-            const newOnHand = currentQty + Number(item.receivedQuantity);
             await supabase
               .from('stock_levels')
               .update({
@@ -896,15 +897,20 @@ export default function PurchasesPage() {
               })
               .eq('id', existingStock.id);
           } else {
-            await supabase.from('stock_levels').insert({
-              id: crypto.randomUUID(),
-              tenant_id: '0fef1423-5d89-4147-8af8-17c7e641c88a',
-              warehouse_id: effectiveWarehouse,
-              product_id: item.productId,
-              quantity_on_hand: Number(item.receivedQuantity),
-              quantity_reserved: 0,
-              reorder_point: 5,
-            });
+            await supabase.from('stock_levels').upsert(
+              {
+                id: crypto.randomUUID(),
+                tenant_id: '0fef1423-5d89-4147-8af8-17c7e641c88a',
+                branch_id: effectiveBranch,
+                warehouse_id: effectiveWarehouse,
+                product_id: item.productId,
+                quantity_on_hand: newOnHand,
+                quantity_reserved: 0,
+                reorder_point: 5,
+                updated_at: new Date().toISOString(),
+              },
+              { onConflict: 'warehouse_id,product_id' }
+            );
           }
 
           // Update product prices
@@ -1047,7 +1053,7 @@ export default function PurchasesPage() {
       )}
 
       {/* Top Header */}
-      <div className="px-6 py-4 border-b border-slate-200/80 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 shrink-0 bg-white">
+      <div className="px-3 sm:px-6 py-4 border-b border-slate-200/80 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 shrink-0 bg-white">
         <div className="flex items-center gap-3">
           <div className="w-10 h-10 rounded-xl bg-orange-50 text-[#EA580C] border border-orange-200/80 flex items-center justify-center font-bold text-sm shrink-0 shadow-xs">
             <ClipboardCheck className="w-5 h-5" />
@@ -1065,7 +1071,7 @@ export default function PurchasesPage() {
         </div>
 
         {/* Action Controls */}
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
             onClick={() => fetchData(true)}
@@ -1108,7 +1114,7 @@ export default function PurchasesPage() {
       )}
 
       {/* KPI Cards Row (Procurement Palette: Sunset Orange & Coral) */}
-      <div className="px-6 pt-4">
+      <div className="px-3 sm:px-6 pt-4">
         <MotionStaggerGrid className={`grid grid-cols-1 sm:grid-cols-2 ${isOwner ? 'lg:grid-cols-4' : 'lg:grid-cols-2'} gap-4 shrink-0`}>
           <MotionStaggerItem>
             <div className="p-5 rounded-2xl bg-gradient-to-br from-[#EA580C] to-[#C2410C] text-white shadow-lg shadow-orange-500/15 flex flex-col justify-between h-full">
@@ -1185,7 +1191,7 @@ export default function PurchasesPage() {
       </div>
 
       {/* Tabs and Filter Toolbar */}
-      <div className="px-6 pt-3 flex flex-col md:flex-row md:items-center md:justify-between gap-3 shrink-0">
+      <div className="px-3 sm:px-6 pt-3 flex flex-col md:flex-row md:items-center md:justify-between gap-3 shrink-0">
         {/* Tab Buttons */}
         <div className="flex items-center gap-1.5 bg-slate-200/70 p-1 rounded-xl w-fit">
           <button
@@ -1215,7 +1221,7 @@ export default function PurchasesPage() {
         {/* Filter Controls */}
         <div className="flex flex-wrap items-center gap-2">
           {/* Keyword Search */}
-          <div className="relative min-w-[200px]">
+          <div className="relative w-full sm:w-auto sm:min-w-[200px]">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
@@ -1270,7 +1276,7 @@ export default function PurchasesPage() {
       </div>
 
       {/* Main Table Content */}
-      <div className="flex-1 overflow-y-auto px-6 py-3">
+      <div className="min-w-0 flex-1 overflow-y-auto px-3 sm:px-6 py-3">
         {isLoading ? (
           <div className="h-64 flex flex-col items-center justify-center text-center">
             <Loader2 className="w-8 h-8 animate-spin text-[#EA580C] mb-2" />
@@ -1297,40 +1303,42 @@ export default function PurchasesPage() {
               )}
             </div>
           ) : (
-            <div className="border border-slate-200/80 rounded-2xl overflow-hidden shadow-2xs bg-white">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="bg-[#0F172A] border-b border-slate-800 text-white font-semibold text-[11px] uppercase tracking-wider">
-                    <th className="py-3 px-4">GRN Number</th>
-                    <th className="py-3 px-4">Branch</th>
-                    <th className="py-3 px-4">Supplier</th>
-                    <th className="py-3 px-4">Payment Method</th>
-                    <th className="py-3 px-4">Invoice Ref</th>
-                    <th className="py-3 px-4">Received Date</th>
+            <div className="min-w-0 border border-slate-200/80 rounded-2xl overflow-hidden shadow-2xs bg-white">
+              <p className="border-b border-slate-100 p-2 text-[11px] text-slate-600 lg:hidden">Swipe to see more columns.</p>
+              <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="Goods received notes table">
+              <table className="deegayu-card-list w-full min-w-[700px] text-left border-separate border-spacing-0 text-xs" role="table">
+                <thead role="rowgroup">
+                  <tr className="bg-[#0F172A] border-b border-slate-800 text-white font-semibold text-[11px] uppercase tracking-wider" role="row">
+                    <th className="py-3 px-4" role="columnheader">GRN Number</th>
+                    <th className="py-3 px-4" role="columnheader">Branch</th>
+                    <th className="py-3 px-4" role="columnheader">Supplier</th>
+                    <th className="py-3 px-4" role="columnheader">Payment Method</th>
+                    <th className="py-3 px-4" role="columnheader">Invoice Ref</th>
+                    <th className="py-3 px-4" role="columnheader">Received Date</th>
                     {isOwner ? (
-                      <th className="py-3 px-4 text-right">Total Cost</th>
+                      <th className="py-3 px-4 text-right" role="columnheader">Total Cost</th>
                     ) : (
-                      <th className="py-3 px-4 text-center">Items Received</th>
+                      <th className="py-3 px-4 text-center" role="columnheader">Items Received</th>
                     )}
-                    <th className="py-3 px-4 text-center">Status</th>
-                    <th className="py-3 px-4 text-center">Action</th>
+                    <th className="py-3 px-4 text-center" role="columnheader">Status</th>
+                    <th className="sticky right-0 bg-[#0F172A] lg:static py-3 px-2 sm:px-4 text-center" role="columnheader">Action</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100">
+                <tbody className="divide-y divide-slate-100" role="rowgroup">
                   {paginatedGrns.map((g) => (
-                    <tr key={g.id} className="hover:bg-slate-50/70 transition-colors">
-                      <td className="py-3.5 px-4 font-mono font-bold text-slate-900">
+                    <tr key={g.id} className="hover:bg-slate-50/70 transition-colors" data-phone-record="" role="row">
+                      <td className="py-3.5 px-4 font-mono font-bold text-slate-900" data-phone-field="" role="cell">
                         {g.grnNumber}
                       </td>
-                      <td className="py-3.5 px-4">
+                      <td className="py-3.5 px-4" data-phone-field="Branch" role="cell">
                         <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold bg-slate-100 text-slate-700">
                           {BRANCH_NAMES[g.branchId] || 'Branch'}
                         </span>
                       </td>
-                      <td className="py-3.5 px-4 font-semibold text-slate-800">
+                      <td className="py-3.5 px-4 font-semibold text-slate-800" data-phone-field="Supplier" role="cell">
                         {g.supplierName}
                       </td>
-                      <td className="py-3.5 px-4">
+                      <td className="py-3.5 px-4" data-phone-field="Payment" role="cell">
                         {g.paymentMethod === 'CHEQUE' ? (
                           <div className="flex flex-col gap-1 items-start">
                             <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-md bg-amber-50 text-amber-900 border border-amber-300 font-mono">
@@ -1366,10 +1374,10 @@ export default function PurchasesPage() {
                           </div>
                         )}
                       </td>
-                      <td className="py-3.5 px-4 font-mono text-slate-500">
+                      <td className="py-3.5 px-4 font-mono text-slate-500" data-phone-field="Invoice reference" role="cell">
                         {g.supplierInvoiceNo || '—'}
                       </td>
-                      <td className="py-3.5 px-4 text-slate-500 font-mono">
+                      <td className="py-3.5 px-4 text-slate-500 font-mono" data-phone-field="Received" role="cell">
                         {new Date(g.receivedDate).toLocaleDateString([], {
                           month: 'short',
                           day: 'numeric',
@@ -1377,25 +1385,25 @@ export default function PurchasesPage() {
                         })}
                       </td>
                       {isOwner ? (
-                        <td className="py-3.5 px-4 text-right font-mono font-bold text-slate-900">
+                        <td className="py-3.5 px-4 text-right font-mono font-bold text-slate-900" data-phone-field="Total cost" role="cell">
                           {formatLkr(g.totalCost)}
                         </td>
                       ) : (
-                        <td className="py-3.5 px-4 text-center font-mono text-slate-700 font-bold">
+                        <td className="py-3.5 px-4 text-center font-mono text-slate-700 font-bold" data-phone-field="Items" role="cell">
                           {g.items?.length || 1} lines
                         </td>
                       )}
-                      <td className="py-3.5 px-4 text-center">
+                      <td className="py-3.5 px-4 text-center" data-phone-field="Status" role="cell">
                         <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
                           <CheckCircle2 className="w-3 h-3" />
                           <span>{g.status}</span>
                         </span>
                       </td>
-                      <td className="py-3.5 px-4 text-center">
+                      <td className="sticky right-0 bg-white lg:static lg:bg-transparent py-2 px-2 sm:py-3.5 sm:px-4 text-center" data-phone-field="Actions" role="cell">
                         <button
                           type="button"
                           onClick={() => handleOpenGrnDetails(g)}
-                          className="px-2.5 py-1 rounded-lg border border-slate-200 text-slate-700 hover:text-[#EA580C] hover:border-[#EA580C]/40 hover:bg-purple-50/50 text-[11px] font-semibold transition-all inline-flex items-center gap-1"
+                          className="min-h-9 sm:min-h-0 whitespace-nowrap px-2.5 py-1 rounded-lg border border-slate-200 text-slate-700 hover:text-[#EA580C] hover:border-[#EA580C]/40 hover:bg-purple-50/50 text-[11px] font-semibold transition-all inline-flex items-center gap-1"
                         >
                           <Eye className="w-3 h-3" />
                           <span>View Items</span>
@@ -1405,9 +1413,10 @@ export default function PurchasesPage() {
                   ))}
                 </tbody>
               </table>
+              </div>
 
               {/* Pagination Bar */}
-              <div className="p-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500 bg-slate-50/30">
+              <div className="p-3 border-t border-slate-100 flex flex-wrap gap-2 items-center justify-between text-xs text-slate-500 bg-slate-50/30">
                 <div>
                   Showing {(currentPage - 1) * pageSize + 1} to{' '}
                   {Math.min(currentPage * pageSize, filteredGrns.length)} of{' '}
@@ -1449,33 +1458,35 @@ export default function PurchasesPage() {
               </p>
             </div>
           ) : (
-            <div className="border border-slate-200/80 rounded-2xl overflow-hidden shadow-2xs bg-white">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="bg-[#0F172A] border-b border-slate-800 text-white font-semibold text-[11px] uppercase tracking-wider">
-                    <th className="py-3 px-4">PO Number</th>
-                    <th className="py-3 px-4">Supplier</th>
-                    <th className="py-3 px-4">Order Date</th>
-                    <th className="py-3 px-4 text-right">Total Amount</th>
-                    <th className="py-3 px-4 text-right">Status</th>
+            <div className="min-w-0 border border-slate-200/80 rounded-2xl overflow-hidden shadow-2xs bg-white">
+              <p className="border-b border-slate-100 p-2 text-[11px] text-slate-600 sm:hidden">Swipe to see more columns.</p>
+              <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="Purchase orders table">
+              <table className="deegayu-card-list w-full min-w-[470px] text-left border-collapse text-xs" role="table">
+                <thead role="rowgroup">
+                  <tr className="bg-[#0F172A] border-b border-slate-800 text-white font-semibold text-[11px] uppercase tracking-wider" role="row">
+                    <th className="py-3 px-4" role="columnheader">PO Number</th>
+                    <th className="py-3 px-4" role="columnheader">Supplier</th>
+                    <th className="py-3 px-4" role="columnheader">Order Date</th>
+                    <th className="py-3 px-4 text-right" role="columnheader">Total Amount</th>
+                    <th className="py-3 px-4 text-right" role="columnheader">Status</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100">
+                <tbody className="divide-y divide-slate-100" role="rowgroup">
                   {pos.map((p) => (
-                    <tr key={p.id} className="hover:bg-slate-50/60 transition-colors">
-                      <td className="py-3.5 px-4 font-mono font-bold text-slate-900">
+                    <tr key={p.id} className="hover:bg-slate-50/60 transition-colors" data-phone-record="" role="row">
+                      <td className="py-3.5 px-4 font-mono font-bold text-slate-900" data-phone-field="" role="cell">
                         {p.poNumber}
                       </td>
-                      <td className="py-3.5 px-4 font-semibold text-slate-800">
+                      <td className="py-3.5 px-4 font-semibold text-slate-800" data-phone-field="Supplier" role="cell">
                         {p.supplierName}
                       </td>
-                      <td className="py-3.5 px-4 text-slate-500 font-mono">
+                      <td className="py-3.5 px-4 text-slate-500 font-mono" data-phone-field="Ordered" role="cell">
                         {new Date(p.orderDate).toLocaleDateString()}
                       </td>
-                      <td className="py-3.5 px-4 text-right font-mono font-bold text-slate-900">
+                      <td className="py-3.5 px-4 text-right font-mono font-bold text-slate-900" data-phone-field="Total" role="cell">
                         {formatLkr(p.totalAmount)}
                       </td>
-                      <td className="py-3.5 px-4 text-right">
+                      <td className="py-3.5 px-4 text-right" data-phone-field="Status" role="cell">
                         <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200">
                           <span>{p.status}</span>
                         </span>
@@ -1484,6 +1495,7 @@ export default function PurchasesPage() {
                   ))}
                 </tbody>
               </table>
+              </div>
             </div>
           )
         )}
@@ -1493,10 +1505,10 @@ export default function PurchasesPage() {
           VIEW GRN ITEMS MODAL
       ===================================================================== */}
       {viewingGrn && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs animate-in fade-in duration-150">
-          <div className="bg-white rounded-2xl max-w-2xl w-full border border-slate-200 shadow-2xl flex flex-col max-h-[85vh] overflow-hidden">
+        <DeegayuTaskLayer className="deegayu-task-overlay fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs animate-in fade-in duration-150">
+          <div className="deegayu-task-screen bg-white rounded-2xl max-w-2xl w-full border border-slate-200 shadow-2xl flex flex-col max-h-[calc(100dvh-2rem)] overflow-hidden">
             {/* Modal Header */}
-            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50/70">
+            <div className="px-3 sm:px-6 py-3 sm:py-4 border-b border-slate-200 flex shrink-0 items-start sm:items-center justify-between gap-2 bg-slate-50/70">
               <div className="flex items-center gap-2.5">
                 <div className="w-8 h-8 rounded-xl bg-purple-100 text-[#EA580C] flex items-center justify-center">
                   <Package className="w-4 h-4" />
@@ -1513,14 +1525,15 @@ export default function PurchasesPage() {
               <button
                 type="button"
                 onClick={() => setViewingGrn(null)}
-                className="w-8 h-8 rounded-lg hover:bg-slate-200 text-slate-400 hover:text-slate-700 flex items-center justify-center"
+                aria-label="Close GRN details"
+                className="w-9 h-9 shrink-0 rounded-lg hover:bg-slate-200 text-slate-400 hover:text-slate-700 flex items-center justify-center"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
             {/* Modal Body */}
-            <div className="p-6 overflow-y-auto space-y-4 flex-1">
+            <div className="p-3 sm:p-6 min-h-0 overflow-y-auto overscroll-contain space-y-4 flex-1">
               {/* Meta Grid */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs">
                 <div>
@@ -1614,43 +1627,43 @@ export default function PurchasesPage() {
                     No itemized records found for this historical GRN header.
                   </div>
                 ) : (
-                  <div className="border border-slate-200 rounded-xl overflow-hidden">
-                    <table className="w-full text-left text-xs">
-                      <thead className="bg-slate-100 text-slate-700 font-semibold border-b border-slate-200 text-[11px]">
-                        <tr>
-                          <th className="py-2.5 px-3">Product Name</th>
-                          <th className="py-2.5 px-3 text-center">Batch / Exp</th>
-                          <th className="py-2.5 px-3 text-center">Qty</th>
+                  <div className="border border-slate-200 rounded-xl overflow-x-auto" tabIndex={0} role="region" aria-label="Received line items table">
+                    <table className="deegayu-card-list w-full text-left text-xs" role="table">
+                      <thead className="bg-slate-100 text-slate-700 font-semibold border-b border-slate-200 text-[11px]" role="rowgroup">
+                        <tr role="row">
+                          <th className="py-2.5 px-3" role="columnheader">Product Name</th>
+                          <th className="py-2.5 px-3 text-center" role="columnheader">Batch / Exp</th>
+                          <th className="py-2.5 px-3 text-center" role="columnheader">Qty</th>
                           {isOwner && (
                             <>
-                              <th className="py-2.5 px-3 text-right">Unit Cost</th>
-                              <th className="py-2.5 px-3 text-right">Subtotal</th>
+                              <th className="py-2.5 px-3 text-right" role="columnheader">Unit Cost</th>
+                              <th className="py-2.5 px-3 text-right" role="columnheader">Subtotal</th>
                             </>
                           )}
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-slate-100">
+                      <tbody className="divide-y divide-slate-100" role="rowgroup">
                         {viewingGrnItems.map((item) => (
-                          <tr key={item.id} className="hover:bg-slate-50">
-                            <td className="py-2.5 px-3">
+                          <tr key={item.id} className="hover:bg-slate-50" data-phone-record="" role="row">
+                            <td className="py-2.5 px-3" data-phone-field="" role="cell">
                               <div className="font-bold text-slate-900">{item.productName}</div>
                               <div className="text-[10px] text-slate-400 font-mono">SKU: {item.sku}</div>
                             </td>
-                            <td className="py-2.5 px-3 text-center font-mono text-[11px] text-slate-500">
+                            <td className="py-2.5 px-3 text-center font-mono text-[11px] text-slate-500" data-phone-field="Batch / expiry" role="cell">
                               <div>{item.batchNumber || '—'}</div>
                               {item.expiryDate && (
                                 <div className="text-[10px] text-slate-400">Exp: {item.expiryDate}</div>
                               )}
                             </td>
-                            <td className="py-2.5 px-3 text-center font-mono font-bold text-slate-900">
+                            <td className="py-2.5 px-3 text-center font-mono font-bold text-slate-900" data-phone-field="Quantity" role="cell">
                               {item.receivedQuantity}
                             </td>
                             {isOwner && (
                               <>
-                                <td className="py-2.5 px-3 text-right font-mono text-slate-700">
+                                <td className="py-2.5 px-3 text-right font-mono text-slate-700" data-phone-field="Unit cost" role="cell">
                                   {formatLkr(item.unitCost)}
                                 </td>
-                                <td className="py-2.5 px-3 text-right font-mono font-bold text-slate-900">
+                                <td className="py-2.5 px-3 text-right font-mono font-bold text-slate-900" data-phone-field="Subtotal" role="cell">
                                   {formatLkr(item.subtotal)}
                                 </td>
                               </>
@@ -1688,7 +1701,7 @@ export default function PurchasesPage() {
             </div>
 
             {/* Modal Footer */}
-            <div className="px-6 py-3 border-t border-slate-200 flex items-center justify-between bg-slate-50/50">
+            <div className="px-3 sm:px-6 py-3 border-t border-slate-200 flex flex-wrap gap-2 shrink-0 items-center justify-between bg-slate-50/50">
               <span className="text-[11px] text-slate-400 font-mono">
                 Deegayu POS Procurement Ledger
               </span>
@@ -1701,23 +1714,23 @@ export default function PurchasesPage() {
               </button>
             </div>
           </div>
-        </div>
+        </DeegayuTaskLayer>
       )}
 
       {/* =====================================================================
           NEW GRN RECEIVING WIZARD MODAL
       ===================================================================== */}
       {isGrnModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs animate-in fade-in duration-150">
-          <div className="relative w-full max-w-2xl bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden z-10 flex flex-col max-h-[90vh]">
+        <DeegayuTaskLayer className="deegayu-task-overlay fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs animate-in fade-in duration-150">
+          <div className="deegayu-task-screen relative w-full max-w-2xl bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden z-10 flex flex-col max-h-[calc(100dvh-2rem)]" role="dialog" aria-modal="true" aria-labelledby="new-grn-title">
             {/* Modal Header */}
-            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50/70">
-              <div className="flex items-center gap-2.5">
-                <div className="w-8 h-8 rounded-xl bg-purple-100 text-[#EA580C] flex items-center justify-center">
+            <div className="px-3 sm:px-6 py-3 sm:py-4 border-b border-slate-200 flex flex-wrap sm:flex-nowrap shrink-0 items-start sm:items-center justify-between gap-2 bg-slate-50/70">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <div className="w-8 h-8 shrink-0 rounded-xl bg-purple-100 text-[#EA580C] flex items-center justify-center">
                   <ClipboardCheck className="w-4 h-4" />
                 </div>
                 <div>
-                  <h3 className="text-sm font-bold text-slate-900">
+                  <h3 id="new-grn-title" className="text-sm font-bold text-slate-900">
                     Receive Inventory (New GRN)
                   </h3>
                   <p className="text-[11px] text-slate-500">
@@ -1725,7 +1738,7 @@ export default function PurchasesPage() {
                   </p>
                 </div>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="ml-auto flex shrink-0 items-center gap-2">
                 <button
                   type="button"
                   onClick={() => openQuickAddProduct()}
@@ -1738,7 +1751,8 @@ export default function PurchasesPage() {
                 <button
                   type="button"
                   onClick={() => setIsGrnModalOpen(false)}
-                  className="w-8 h-8 rounded-lg hover:bg-slate-200 text-slate-400 hover:text-slate-700 flex items-center justify-center cursor-pointer"
+                  aria-label="Close receiving wizard"
+                  className="w-9 h-9 rounded-lg hover:bg-slate-200 text-slate-400 hover:text-slate-700 flex items-center justify-center cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -1746,7 +1760,7 @@ export default function PurchasesPage() {
             </div>
 
             {/* Modal Content */}
-            <form onSubmit={handlePostGrn} className="p-6 overflow-y-auto space-y-4 flex-1">
+            <form id="deegayu-grn-form" onSubmit={handlePostGrn} className="p-3 sm:p-6 min-h-0 overflow-y-auto overscroll-contain space-y-4 flex-1">
               {/* Branch & Supplier Row */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {/* Branch Selection */}
@@ -2129,7 +2143,7 @@ export default function PurchasesPage() {
                       })()}
                     </div>
 
-                    <div className={`grid grid-cols-2 ${isOwner ? 'sm:grid-cols-6' : 'sm:grid-cols-4'} gap-2`}>
+                    <div className={`grid grid-cols-2 ${isOwner ? 'sm:grid-cols-6' : 'sm:grid-cols-4'} gap-2 [&>*]:min-w-0`}>
                       <div>
                         <label className="text-[10px] font-bold text-slate-600 block mb-0.5">
                           Received Qty
@@ -2195,7 +2209,7 @@ export default function PurchasesPage() {
                           type="date"
                           value={newExpiry}
                           onChange={(e) => setNewExpiry(e.target.value)}
-                          className="w-full px-2 py-1.5 text-xs rounded-lg bg-slate-50 border border-slate-200 font-mono text-slate-700"
+                          className="w-full min-w-0 px-2 py-1.5 text-xs rounded-lg bg-slate-50 border border-slate-200 font-mono text-slate-700"
                         />
                       </div>
 
@@ -2403,7 +2417,7 @@ export default function PurchasesPage() {
               </div>
 
               {/* Footer Actions */}
-              <div className="pt-3 border-t border-slate-100 flex items-center gap-3">
+              <div className="deegayu-task-inline-footer pt-3 border-t border-slate-100 flex flex-col-reverse sm:flex-row sm:items-center gap-2 sm:gap-3">
                 <button
                   type="button"
                   onClick={() => setIsGrnModalOpen(false)}
@@ -2431,8 +2445,12 @@ export default function PurchasesPage() {
                 </button>
               </div>
             </form>
+            <footer className="deegayu-phone-only hidden shrink-0 items-center gap-2 border-t border-slate-200 bg-white px-3 pt-2 pb-[max(.625rem,env(safe-area-inset-bottom))]">
+              <button type="button" disabled={isSubmitting} onClick={() => setIsGrnModalOpen(false)} className="min-h-12 min-w-24 rounded-2xl bg-[#f1eff8] px-3 text-sm font-bold text-[#312379]">Cancel</button>
+              <button type="submit" form="deegayu-grn-form" disabled={isSubmitting || grnItems.length === 0} className="min-h-12 flex-1 rounded-2xl bg-[#3b2b96] px-3 text-sm font-bold text-white disabled:opacity-45">{isSubmitting ? "Receiving…" : "Receive stock"}</button>
+            </footer>
           </div>
-        </div>
+        </DeegayuTaskLayer>
       )}
 
       {/* =====================================================================
@@ -2440,7 +2458,7 @@ export default function PurchasesPage() {
       ===================================================================== */}
       {isQuickSupplierOpen && (
         <div className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs animate-in fade-in duration-100">
-          <div className="bg-white rounded-2xl max-w-md w-full border border-slate-200 shadow-2xl p-5 space-y-4">
+          <div className="bg-white rounded-2xl max-w-md w-full max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain border border-slate-200 shadow-2xl p-4 sm:p-5 space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
                 <Plus className="w-4 h-4 text-[#EA580C]" />
@@ -2529,7 +2547,7 @@ export default function PurchasesPage() {
       ===================================================================== */}
       {isQuickProductOpen && (
         <div className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs animate-in fade-in duration-100">
-          <div className="bg-white rounded-2xl max-w-lg w-full border border-slate-200 shadow-2xl p-5 space-y-4">
+          <div className="bg-white rounded-2xl max-w-lg w-full max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain border border-slate-200 shadow-2xl p-4 sm:p-5 space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
                 <Plus className="w-4 h-4 text-[#EA580C]" />
