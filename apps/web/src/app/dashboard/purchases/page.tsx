@@ -136,6 +136,122 @@ export default function PurchasesPage() {
   const [editingPaymentReason, setEditingPaymentReason] = useState<string>('');
   const [savingPaymentMethod, setSavingPaymentMethod] = useState<boolean>(false);
 
+  // Supplier Return Credit balances (Owner-only view)
+  const [supplierCreditMap, setSupplierCreditMap] = useState<Record<string, number>>({});
+  const [applyingCreditGrnId, setApplyingCreditGrnId] = useState<string | null>(null);
+  const [applyingCreditAmount, setApplyingCreditAmount] = useState<string>('');
+  const [applyingCreditNotes, setApplyingCreditNotes] = useState<string>('');
+  const [savingApplyCredit, setSavingApplyCredit] = useState<boolean>(false);
+
+  const loadSupplierCredits = useCallback(async () => {
+    if (!isOwner) {
+      setSupplierCreditMap({});
+      return;
+    }
+    try {
+      const { data, error } = await supabase
+        .from('v_supplier_return_credit_balances')
+        .select('supplier_id, available_credit');
+      if (error || !data) {
+        setSupplierCreditMap({});
+        return;
+      }
+      const map: Record<string, number> = {};
+      for (const row of data as any[]) {
+        if (row.supplier_id) {
+          map[row.supplier_id] = Number(row.available_credit || 0);
+        }
+      }
+      setSupplierCreditMap(map);
+    } catch {
+      setSupplierCreditMap({});
+    }
+  }, [isOwner]);
+
+  useEffect(() => {
+    loadSupplierCredits();
+  }, [loadSupplierCredits]);
+
+  const handleApplyReturnCredit = async (g: any) => {
+    const avail = Number(supplierCreditMap[g.supplierId] || 0);
+    const appliedSoFar = Number(g.returnCreditApplied || 0);
+    const remaining = Math.max(0, Number(g.totalCost || 0) - appliedSoFar);
+    const maxAllowed = Math.min(avail, remaining);
+    const amount = Math.round((parseFloat(applyingCreditAmount) || 0) * 100) / 100;
+    if (amount <= 0 || amount > maxAllowed + 0.001) {
+      alert(`Enter an amount between 0.01 and ${maxAllowed.toFixed(2)}.`);
+      return;
+    }
+    setSavingApplyCredit(true);
+    try {
+      const { error } = await supabase.rpc('apply_supplier_credit_to_grn', {
+        p_grn_id: g.id,
+        p_amount: amount,
+        p_notes: applyingCreditNotes.trim() || null,
+      });
+      if (error) throw error;
+
+      // Recalculate linked CASH shift goods_purchased_paid so credit doesn't over-deduct drawer
+      if (g.paymentMethod === 'CASH' && g.shiftId) {
+        const [{ data: cashGrns }, { data: sh }] = await Promise.all([
+          supabase
+            .from('goods_received_notes')
+            .select('total_cost, total_amount, return_credit_applied')
+            .eq('shift_id', g.shiftId)
+            .eq('payment_method', 'CASH'),
+          supabase.from('cashier_shifts').select('*').eq('id', g.shiftId).maybeSingle(),
+        ]);
+        if (sh) {
+          const newGoodsPaid = Math.round(
+            (cashGrns || []).reduce(
+              (acc: number, row: any) =>
+                acc + Math.max(0, Number(row.total_cost ?? row.total_amount ?? 0) - Number(row.return_credit_applied || 0)),
+              0
+            ) * 100
+          ) / 100;
+          const shiftInflow =
+            Number(sh.opening_float || 0) + Number(sh.pos_cash_sales || 0) + Number(sh.modaka_total_amount || 0);
+          const newExpectedDrawer = Math.max(
+            0,
+            Math.round((shiftInflow - newGoodsPaid - Number(sh.other_expenses || 0) - Number(sh.banked_amount || 0)) * 100) / 100
+          );
+          const countedDrawer = Number(sh.counted_remaining_drawer_cash ?? sh.closing_drawer_float ?? 0);
+          const newVariance = Math.round((countedDrawer - newExpectedDrawer) * 100) / 100;
+          const newTallyStatus =
+            Math.abs(newVariance) < 0.01 ? 'balanced' : newVariance > 0 ? 'excess' : 'shortage';
+          const newSalaryDeduction = newVariance < 0 ? Math.abs(newVariance) : 0;
+          await supabase
+            .from('cashier_shifts')
+            .update({
+              goods_purchased_paid: newGoodsPaid,
+              expected_remaining_drawer_cash: newExpectedDrawer,
+              cash_variance: newVariance,
+              tally_status: newTallyStatus,
+              salary_deduction_amount: newSalaryDeduction,
+            })
+            .eq('id', sh.id);
+        }
+      }
+
+      setApplyingCreditGrnId(null);
+      setApplyingCreditAmount('');
+      setApplyingCreditNotes('');
+      setGrns((prev) =>
+        prev.map((row) =>
+          row.id === g.id
+            ? { ...row, returnCreditApplied: Number((row as any).returnCreditApplied || 0) + amount }
+            : row
+        )
+      );
+      await loadSupplierCredits();
+      alert(`Applied LKR ${amount.toLocaleString('en-LK', { minimumFractionDigits: 2 })} return credit to ${g.grnNumber}.`);
+    } catch (err: any) {
+      alert(err?.message || 'Failed to apply return credit.');
+    } finally {
+      setSavingApplyCredit(false);
+    }
+  };
+
   const handleChangeGrnPaymentMethod = async (g: any) => {
     const reason = editingPaymentReason.trim();
     if (!reason) {
@@ -1552,6 +1668,80 @@ export default function PurchasesPage() {
                                   Change Payment Method
                                 </button>
                               )}
+                              {isOwner && Number((g as any).returnCreditApplied || 0) > 0 && (
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-mono font-bold">
+                                  Credit Applied: LKR {Number((g as any).returnCreditApplied || 0).toLocaleString('en-LK', { minimumFractionDigits: 2 })}
+                                </span>
+                              )}
+                              {isOwner && Number(supplierCreditMap[g.supplierId] || 0) > 0 && (
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-mono font-semibold">
+                                  Available Return Credit: LKR {Number(supplierCreditMap[g.supplierId] || 0).toLocaleString('en-LK', { minimumFractionDigits: 2 })}
+                                </span>
+                              )}
+                              {isOwner &&
+                                Number(supplierCreditMap[g.supplierId] || 0) > 0 &&
+                                Number(g.totalCost || 0) - Number((g as any).returnCreditApplied || 0) > 0 &&
+                                (applyingCreditGrnId === g.id ? (
+                                  <div className="flex flex-col gap-1 min-w-[175px] pt-1">
+                                    <input
+                                      type="number"
+                                      min="0.01"
+                                      step="0.01"
+                                      max={Math.min(
+                                        Number(supplierCreditMap[g.supplierId] || 0),
+                                        Math.max(0, Number(g.totalCost || 0) - Number((g as any).returnCreditApplied || 0))
+                                      )}
+                                      placeholder="Credit Amount (LKR)"
+                                      value={applyingCreditAmount}
+                                      onChange={(e) => setApplyingCreditAmount(e.target.value)}
+                                      className="px-2 py-1 text-[10px] font-mono rounded border border-emerald-300 bg-emerald-50/40 text-slate-900"
+                                    />
+                                    <input
+                                      type="text"
+                                      placeholder="Note (optional)"
+                                      value={applyingCreditNotes}
+                                      onChange={(e) => setApplyingCreditNotes(e.target.value)}
+                                      className="px-2 py-1 text-[10px] rounded border border-slate-300 text-slate-900"
+                                    />
+                                    <div className="flex items-center gap-1.5">
+                                      <button
+                                        type="button"
+                                        disabled={savingApplyCredit}
+                                        onClick={() => handleApplyReturnCredit(g)}
+                                        className="px-2 py-0.5 text-[10px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded cursor-pointer disabled:opacity-50"
+                                      >
+                                        {savingApplyCredit ? 'Applying...' : 'Apply'}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setApplyingCreditGrnId(null);
+                                          setApplyingCreditAmount('');
+                                          setApplyingCreditNotes('');
+                                        }}
+                                        className="px-2 py-0.5 text-[10px] font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 rounded cursor-pointer"
+                                      >
+                                        Cancel
+                                      </button>
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const maxAmt = Math.min(
+                                        Number(supplierCreditMap[g.supplierId] || 0),
+                                        Math.max(0, Number(g.totalCost || 0) - Number((g as any).returnCreditApplied || 0))
+                                      );
+                                      setApplyingCreditGrnId(g.id);
+                                      setApplyingCreditAmount(maxAmt.toFixed(2));
+                                      setApplyingCreditNotes('');
+                                    }}
+                                    className="text-[10px] font-semibold text-emerald-700 hover:text-emerald-900 underline cursor-pointer"
+                                  >
+                                    Apply Return Credit
+                                  </button>
+                                ))}
                             </div>
                           )}
                         </td>
@@ -2004,6 +2194,11 @@ export default function PurchasesPage() {
                       </option>
                     ))}
                   </select>
+                  {isOwner && Number(supplierCreditMap[grnSupplierId] || 0) > 0 && (
+                    <div className="mt-1.5 inline-flex items-center px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-mono font-bold">
+                      Available Return Credit: LKR {Number(supplierCreditMap[grnSupplierId] || 0).toLocaleString('en-LK', { minimumFractionDigits: 2 })}
+                    </div>
+                  )}
                 </div>
               </div>
 
