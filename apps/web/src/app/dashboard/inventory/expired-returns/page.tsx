@@ -44,11 +44,23 @@ export default function ExpiredReturnsPage() {
   const [settlingClaim, setSettlingClaim] = useState<any | null>(null);
   const [creditAmount, setCreditAmount] = useState('0');
   const [settleNotes, setSettleNotes] = useState('');
+  const [replacements, setReplacements] = useState<
+    { product_id: string; batch_number: string; expiry_date: string; quantity: string; unit_cost: string; selling_price: string }[]
+  >([]);
+  const [catalogProducts, setCatalogProducts] = useState<{ id: string; sku: string; name: string }[]>([]);
+
+  // Quarantine handover multi-select
+  const [quarantineItems, setQuarantineItems] = useState<any[]>([]);
+  const [selectedExpiredIds, setSelectedExpiredIds] = useState<string[]>([]);
+  const [showHandoverModal, setShowHandoverModal] = useState(false);
+  const [handoverSupplierId, setHandoverSupplierId] = useState('');
+  const [handoverDate, setHandoverDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [handoverNotes, setHandoverNotes] = useState('');
 
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [{ data: bRows }, { data: wRows }, { data: sRows }, { data: tRows }, { data: cRows }, { data: cbRows }] =
+      const [{ data: bRows }, { data: wRows }, { data: sRows }, { data: tRows }, { data: cRows }, { data: cbRows }, { data: qRows }, { data: pRows }] =
         await Promise.all([
           supabase.from('branches').select('id, name, code, is_active').order('name'),
           supabase.from('warehouses').select('id, branch_id, name, code, is_active'),
@@ -56,6 +68,8 @@ export default function ExpiredReturnsPage() {
           supabase.from('expired_return_transfers').select('*').order('created_at', { ascending: false }).limit(50),
           supabase.from('supplier_credit_claims').select('*').order('created_at', { ascending: false }).limit(50),
           supabase.from('v_supplier_return_credit_balances').select('*'),
+          supabase.from('expired_return_items').select('*').is('claim_id', null).order('created_at', { ascending: false }).limit(100),
+          supabase.from('products').select('id, sku, name').eq('is_active', true).order('name').limit(1000),
         ]);
 
       const whByBranch = new Map<string, string>();
@@ -71,6 +85,8 @@ export default function ExpiredReturnsPage() {
       setTransfers(tRows || []);
       setClaims(cRows || []);
       setCreditBalances(cbRows || []);
+      setQuarantineItems(qRows || []);
+      setCatalogProducts(pRows || []);
     } finally {
       setLoading(false);
     }
@@ -129,11 +145,42 @@ export default function ExpiredReturnsPage() {
     await loadAll();
   };
 
+  const handleCreateClaimHandover = async () => {
+    if (!handoverSupplierId || selectedExpiredIds.length === 0) {
+      alert('Select a supplier and at least one quarantined item.');
+      return;
+    }
+    const { error } = await supabase.rpc('create_supplier_claim_handover', {
+      p_supplier_id: handoverSupplierId,
+      p_expired_item_ids: selectedExpiredIds,
+      p_handover_date: handoverDate,
+      p_notes: handoverNotes.trim() || null,
+    });
+    if (error) {
+      alert(error.message);
+      return;
+    }
+    setShowHandoverModal(false);
+    setSelectedExpiredIds([]);
+    setHandoverNotes('');
+    await loadAll();
+  };
+
   const handleSettleClaim = async () => {
     if (!settlingClaim) return;
+    const pReplacements = replacements
+      .filter((r) => r.product_id && Number(r.quantity) > 0)
+      .map((r) => ({
+        product_id: r.product_id,
+        quantity: Number(r.quantity) || 0,
+        unit_cost: Number(r.unit_cost) || 0,
+        selling_price: Number(r.selling_price) || 0,
+        expiry_date: r.expiry_date || null,
+        batch_number: r.batch_number.trim() || null,
+      }));
     const { error } = await supabase.rpc('settle_supplier_claim', {
       p_claim_id: settlingClaim.id,
-      p_replacements: [],
+      p_replacements: pReplacements,
       p_credit_amount: Number(creditAmount) || 0,
       p_notes: settleNotes.trim() || null,
     });
@@ -144,6 +191,7 @@ export default function ExpiredReturnsPage() {
     setSettlingClaim(null);
     setCreditAmount('0');
     setSettleNotes('');
+    setReplacements([]);
     await loadAll();
   };
 
@@ -294,52 +342,114 @@ export default function ExpiredReturnsPage() {
       )}
 
       {tab === 'quarantine' && (
-        <div className="bg-white border border-slate-200 rounded-2xl overflow-x-auto text-xs">
-          <table className="w-full text-left border-collapse">
-            <thead className="bg-slate-50 border-b border-slate-200 text-[10px] uppercase font-bold text-slate-600">
-              <tr>
-                <th className="py-2.5 px-4">Transfer</th>
-                <th className="py-2.5 px-4">Status</th>
-                <th className="py-2.5 px-4">Created</th>
-                <th className="py-2.5 px-4 text-right">Action</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {transfers.length === 0 ? (
+        <div className="space-y-4 text-xs">
+          <div className="bg-white border border-slate-200 rounded-2xl overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead className="bg-slate-50 border-b border-slate-200 text-[10px] uppercase font-bold text-slate-600">
                 <tr>
-                  <td colSpan={4} className="py-8 text-center text-slate-400">
-                    No expired return transfers recorded.
-                  </td>
+                  <th className="py-2.5 px-4">Transfer</th>
+                  <th className="py-2.5 px-4">Status</th>
+                  <th className="py-2.5 px-4">Created</th>
+                  <th className="py-2.5 px-4 text-right">Action</th>
                 </tr>
-              ) : (
-                transfers.map((t) => (
-                  <tr key={t.id}>
-                    <td className="py-2.5 px-4 font-mono">{t.id.slice(0, 8)}</td>
-                    <td className="py-2.5 px-4">
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800">
-                        {t.status}
-                      </span>
-                    </td>
-                    <td className="py-2.5 px-4 font-mono text-slate-500">
-                      {new Date(t.created_at).toLocaleString()}
-                    </td>
-                    <td className="py-2.5 px-4 text-right">
-                      {t.status === 'PENDING_HANDOVER' && (
-                        <button
-                          type="button"
-                          onClick={() => handleReceiveDambadeniya(t.id)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-600 text-white font-bold cursor-pointer"
-                        >
-                          <CheckCircle2 className="w-3 h-3" />
-                          <span>Receive into Quarantine</span>
-                        </button>
-                      )}
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {transfers.length === 0 ? (
+                  <tr>
+                    <td colSpan={4} className="py-8 text-center text-slate-400">
+                      No expired return transfers recorded.
                     </td>
                   </tr>
-                ))
+                ) : (
+                  transfers.map((t) => (
+                    <tr key={t.id}>
+                      <td className="py-2.5 px-4 font-mono">{t.id.slice(0, 8)}</td>
+                      <td className="py-2.5 px-4">
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800">
+                          {t.status}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-4 font-mono text-slate-500">
+                        {new Date(t.created_at).toLocaleString()}
+                      </td>
+                      <td className="py-2.5 px-4 text-right">
+                        {t.status === 'PENDING_HANDOVER' && (
+                          <button
+                            type="button"
+                            onClick={() => handleReceiveDambadeniya(t.id)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-600 text-white font-bold cursor-pointer"
+                          >
+                            <CheckCircle2 className="w-3 h-3" />
+                            <span>Receive into Quarantine</span>
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="bg-white border border-amber-200 rounded-2xl overflow-x-auto">
+            <div className="px-4 py-3 bg-amber-50 border-b border-amber-200 flex flex-wrap items-center justify-between gap-2">
+              <div className="font-bold text-amber-900">
+                Quarantined — Isolated from Sellable Stock ({quarantineItems.length})
+              </div>
+              {isOwner && selectedExpiredIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowHandoverModal(true)}
+                  className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold cursor-pointer"
+                >
+                  Hand Over to Company (Create Claim: {selectedExpiredIds.length})
+                </button>
               )}
-            </tbody>
-          </table>
+            </div>
+            <table className="w-full text-left border-collapse">
+              <thead className="bg-slate-50 text-[10px] uppercase font-bold text-slate-600">
+                <tr>
+                  <th className="py-2 px-3 w-8"></th>
+                  <th className="py-2 px-3">Item ID</th>
+                  <th className="py-2 px-3">Status</th>
+                  <th className="py-2 px-3 text-right">Qty</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {quarantineItems.length === 0 ? (
+                  <tr>
+                    <td colSpan={4} className="py-6 text-center text-slate-400">
+                      No unclaimed quarantined items.
+                    </td>
+                  </tr>
+                ) : (
+                  quarantineItems.map((qi) => (
+                    <tr key={qi.id}>
+                      <td className="py-2 px-3">
+                        <input
+                          type="checkbox"
+                          checked={selectedExpiredIds.includes(qi.id)}
+                          onChange={(e) =>
+                            setSelectedExpiredIds((prev) =>
+                              e.target.checked ? [...prev, qi.id] : prev.filter((id) => id !== qi.id)
+                            )
+                          }
+                          className="w-4 h-4 accent-indigo-600"
+                        />
+                      </td>
+                      <td className="py-2 px-3 font-mono">{qi.id.slice(0, 8)}</td>
+                      <td className="py-2 px-3">
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-800">
+                          {qi.status || 'RECEIVED_DAMBADENIYA'}
+                        </span>
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono">{qi.quantity ?? qi.qty ?? '—'}</td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 
@@ -446,10 +556,140 @@ export default function ExpiredReturnsPage() {
         </div>
       )}
 
-      {settlingClaim && (
+      {showHandoverModal && (
         <div className="fixed inset-0 z-50 bg-slate-950/70 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4 text-xs">
-            <h3 className="text-sm font-extrabold text-slate-900">Settle Company Claim</h3>
+            <h3 className="text-sm font-extrabold text-slate-900">Hand Over to Company (Create Claim)</h3>
+            <p className="text-slate-500">{selectedExpiredIds.length} quarantined item(s) selected.</p>
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">Supplier *</label>
+              <select
+                value={handoverSupplierId}
+                onChange={(e) => setHandoverSupplierId(e.target.value)}
+                className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white"
+              >
+                <option value="">Select supplier...</option>
+                {suppliers.map((s) => (
+                  <option key={s.id} value={s.id}>{s.name}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">Handover Date *</label>
+              <input
+                type="date"
+                value={handoverDate}
+                onChange={(e) => setHandoverDate(e.target.value)}
+                className="w-full px-3 py-2 border border-slate-200 rounded-lg font-mono"
+              />
+            </div>
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">Notes</label>
+              <input
+                type="text"
+                value={handoverNotes}
+                onChange={(e) => setHandoverNotes(e.target.value)}
+                className="w-full px-3 py-2 border border-slate-200 rounded-lg"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setShowHandoverModal(false)} className="px-4 py-2 rounded-lg bg-slate-100 font-semibold cursor-pointer">
+                Cancel
+              </button>
+              <button type="button" onClick={handleCreateClaimHandover} className="px-4 py-2 rounded-lg bg-indigo-600 text-white font-bold cursor-pointer">
+                Create Claim
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {settlingClaim && (
+        <div className="fixed inset-0 z-50 bg-slate-950/70 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-2xl w-full p-6 shadow-2xl space-y-4 text-xs max-h-[90vh] overflow-y-auto">
+            <div>
+              <h3 className="text-sm font-extrabold text-slate-900">Settle Company Claim</h3>
+              <p className="text-[11px] text-amber-700 font-semibold mt-0.5">
+                Replacement stock goes directly to Dambadeniya sellable stock without touching any cash drawer.
+              </p>
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="font-bold text-slate-700">Replacement Goods Received</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setReplacements((prev) => [
+                      ...prev,
+                      { product_id: '', batch_number: '', expiry_date: '', quantity: '1', unit_cost: '0', selling_price: '0' },
+                    ])
+                  }
+                  className="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold cursor-pointer"
+                >
+                  + Add Replacement Item
+                </button>
+              </div>
+              {replacements.map((r, i) => (
+                <div key={i} className="grid grid-cols-2 sm:grid-cols-6 gap-2 p-2.5 rounded-lg bg-slate-50 border border-slate-200">
+                  <select
+                    value={r.product_id}
+                    onChange={(e) => setReplacements((prev) => prev.map((x, idx) => idx === i ? { ...x, product_id: e.target.value } : x))}
+                    className="col-span-2 px-2 py-1 border border-slate-200 rounded bg-white text-[11px]"
+                  >
+                    <option value="">Select product...</option>
+                    {catalogProducts.map((p) => (
+                      <option key={p.id} value={p.id}>{p.sku} — {p.name}</option>
+                    ))}
+                  </select>
+                  <input
+                    type="text"
+                    placeholder="Batch No"
+                    value={r.batch_number}
+                    onChange={(e) => setReplacements((prev) => prev.map((x, idx) => idx === i ? { ...x, batch_number: e.target.value } : x))}
+                    className="px-2 py-1 border border-slate-200 rounded font-mono text-[11px]"
+                  />
+                  <input
+                    type="date"
+                    value={r.expiry_date}
+                    onChange={(e) => setReplacements((prev) => prev.map((x, idx) => idx === i ? { ...x, expiry_date: e.target.value } : x))}
+                    className="px-2 py-1 border border-amber-300 bg-yellow-50 rounded font-mono text-[11px]"
+                  />
+                  <input
+                    type="number"
+                    placeholder="Qty"
+                    value={r.quantity}
+                    onChange={(e) => setReplacements((prev) => prev.map((x, idx) => idx === i ? { ...x, quantity: e.target.value } : x))}
+                    className="px-2 py-1 border border-slate-200 rounded font-mono text-[11px]"
+                  />
+                  <input
+                    type="number"
+                    step="0.01"
+                    placeholder="Cost"
+                    value={r.unit_cost}
+                    onChange={(e) => setReplacements((prev) => prev.map((x, idx) => idx === i ? { ...x, unit_cost: e.target.value } : x))}
+                    className="px-2 py-1 border border-slate-200 rounded font-mono text-[11px]"
+                  />
+                  <input
+                    type="number"
+                    step="0.01"
+                    placeholder="Selling"
+                    value={r.selling_price}
+                    onChange={(e) => setReplacements((prev) => prev.map((x, idx) => idx === i ? { ...x, selling_price: e.target.value } : x))}
+                    className="px-2 py-1 border border-slate-200 rounded font-mono text-[11px]"
+                  />
+                </div>
+              ))}
+            </div>
+
+            <div className="p-3 rounded-lg bg-indigo-50 border border-indigo-200 font-mono text-[11px] flex flex-wrap justify-between gap-2">
+              <span>
+                Replacement Total: LKR{' '}
+                {replacements.reduce((s, r) => s + (Number(r.quantity) || 0) * (Number(r.unit_cost) || 0), 0).toFixed(2)}
+              </span>
+              <span>New Credit: LKR {(Number(creditAmount) || 0).toFixed(2)}</span>
+            </div>
+
             <div>
               <label className="block font-bold text-slate-700 mb-1">Supplier Bill Credit (LKR)</label>
               <input
@@ -472,7 +712,7 @@ export default function ExpiredReturnsPage() {
             <div className="flex justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setSettlingClaim(null)}
+                onClick={() => { setSettlingClaim(null); setReplacements([]); }}
                 className="px-4 py-2 rounded-lg bg-slate-100 font-semibold cursor-pointer"
               >
                 Cancel

@@ -1191,30 +1191,29 @@ async function executeAdditionToTarget(
     const qty = Number(item.quantity || 0);
     if (qty <= 0) continue;
 
-    // 1. Add to stock_levels (sync multi-batch rows via RPC when available)
+    // 1. Add to stock_levels (sync multi-batch rows via RPC; only fall back when has_batches === false)
     let batchSynced = false;
-    try {
-      const { data: srcWh } = await supabase
-        .from('warehouses')
-        .select('id')
-        .eq('branch_id', (item as any).from_branch_id || '')
-        .eq('is_active', true)
-        .limit(1)
-        .maybeSingle();
-      if (srcWh?.id && targetWarehouseId) {
-        const { data: rpcRes, error: rpcErr } = await supabase.rpc('transfer_batches_between_warehouses', {
-          p_source_warehouse_id: srcWh.id,
-          p_destination_warehouse_id: targetWarehouseId,
-          p_product_id: item.product_id,
-          p_qty: qty,
-          p_reference: (item as any).transfer_id || null,
-        });
-        if (!rpcErr && rpcRes?.has_batches !== false) {
-          batchSynced = true;
-        }
+    const { data: srcWh } = await supabase
+      .from('warehouses')
+      .select('id')
+      .eq('branch_id', (item as any).from_branch_id || '')
+      .eq('is_active', true)
+      .limit(1)
+      .maybeSingle();
+    if (srcWh?.id && targetWarehouseId) {
+      const { data: rpcRes, error: rpcErr } = await supabase.rpc('transfer_batches_between_warehouses', {
+        p_source_warehouse_id: srcWh.id,
+        p_destination_warehouse_id: targetWarehouseId,
+        p_product_id: item.product_id,
+        p_qty: qty,
+        p_reference: (item as any).transfer_id || null,
+      });
+      if (rpcErr) {
+        throw new Error(`Batch transfer failed for product ${item.product_id}: ${rpcErr.message}`);
       }
-    } catch {
-      // Fall back to direct stock_levels update below
+      if (rpcRes?.has_batches !== false) {
+        batchSynced = true;
+      }
     }
 
     if (!batchSynced) {
