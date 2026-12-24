@@ -127,13 +127,21 @@ export default function MonthlyStocktakePage() {
         .single();
       if (sErr) throw sErr;
 
-      const { data: batchRows } = await supabase
-        .from('product_batches')
-        .select('id, product_id, batch_number, expiry_date, cost_price, selling_price, quantity_on_hand, status, products(sku, name)')
-        .eq('warehouse_id', branch.warehouseId)
-        .eq('status', 'ACTIVE')
-        .order('expiry_date', { ascending: true, nullsFirst: false });
+      const [{ data: batchRows }, { data: stockRows }] = await Promise.all([
+        supabase
+          .from('product_batches')
+          .select('id, product_id, batch_number, expiry_date, cost_price, selling_price, quantity_on_hand, status, products(sku, name)')
+          .eq('warehouse_id', branch.warehouseId)
+          .eq('status', 'ACTIVE')
+          .order('expiry_date', { ascending: true, nullsFirst: false }),
+        supabase
+          .from('stock_levels')
+          .select('product_id, quantity_on_hand, products(sku, name, cost_price, price)')
+          .eq('warehouse_id', branch.warehouseId)
+          .neq('quantity_on_hand', 0),
+      ]);
 
+      const batchedProductIds = new Set((batchRows || []).map((b: any) => b.product_id));
       const draftItems = (batchRows || []).map((b: any) => {
         const prod = Array.isArray(b.products) ? b.products[0] : b.products;
         return {
@@ -153,6 +161,30 @@ export default function MonthlyStocktakePage() {
           notes: '',
         };
       });
+
+      // Include negative or unbatched positive stock_levels rows so they can be fixed/zeroed
+      for (const sl of stockRows || []) {
+        const qty = Number((sl as any).quantity_on_hand || 0);
+        if (qty < 0 || !batchedProductIds.has((sl as any).product_id)) {
+          const prod = Array.isArray((sl as any).products) ? (sl as any).products[0] : (sl as any).products;
+          draftItems.push({
+            session_id: newSession.id,
+            tenant_id: business?.id || null,
+            product_id: (sl as any).product_id,
+            batch_id: null,
+            sku: prod?.sku || '',
+            product_name: prod?.name || prod?.sku || 'Unbatched Product',
+            batch_number: 'UNBATCHED-FIX',
+            expiry_date: null,
+            cost_price: Number(prod?.cost_price || 0),
+            selling_price: Number(prod?.price || 0),
+            system_qty: qty,
+            counted_qty: null,
+            send_to_expired: false,
+            notes: qty < 0 ? 'Negative stock_levels row' : 'Unbatched positive stock_levels row',
+          });
+        }
+      }
 
       if (draftItems.length > 0) {
         const toInsert = draftItems.map(({ sku, product_name, ...rest }) => rest);
