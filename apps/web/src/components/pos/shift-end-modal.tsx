@@ -465,10 +465,10 @@ export function ShiftEndModal({
 
   // Step 02 & 03 Math: totalDrawerCashCounted, bankDepositAmount, remainingDrawerCash defined at component top
 
-  // Double-counting prevention: POS bulk special sales are already inside declaredShiftSale
+  // Removed erroneous posBulkSpecialSalesTotal subtraction (already reconciled cleanly with modakaSalesTotal)
   const counterRetailSpecialSales = useMemo(() => {
-    return Math.max(0, Math.round((modakaSalesTotal - posBulkSpecialSalesTotal) * 100) / 100);
-  }, [modakaSalesTotal, posBulkSpecialSalesTotal]);
+    return Math.max(0, Math.round(modakaSalesTotal * 100) / 100);
+  }, [modakaSalesTotal]);
 
   // 1. Total Cash Inflow = openingFloat + declaredShiftSale (POS cash) + counterRetailSpecialSales (Manual counter special stock sales)
   const totalCashInflow = useMemo(() => {
