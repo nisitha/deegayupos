@@ -394,6 +394,32 @@ export default function MonthlyStocktakePage() {
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
+                  onClick={() => {
+                    const newRow: StocktakeItemRow = {
+                      id: `found-${Date.now()}`,
+                      session_id: session?.id || '',
+                      product_id: '',
+                      batch_id: null,
+                      sku: 'FOUND',
+                      product_name: 'Newly Found Batch',
+                      batch_number: `FOUND-${new Date().toISOString().slice(0, 10)}`,
+                      expiry_date: null,
+                      cost_price: 0,
+                      selling_price: 0,
+                      system_qty: 0,
+                      counted_qty: 1,
+                      send_to_expired: false,
+                      notes: 'Found during physical count',
+                    };
+                    setItems((prev) => [newRow, ...prev]);
+                  }}
+                  className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-800 text-xs font-bold cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add Found Batch</span>
+                </button>
+                <button
+                  type="button"
                   onClick={handleDownloadCsv}
                   className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold cursor-pointer"
                 >

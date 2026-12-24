@@ -1191,41 +1191,68 @@ async function executeAdditionToTarget(
     const qty = Number(item.quantity || 0);
     if (qty <= 0) continue;
 
-    // 1. Add to stock_levels
-    const { data: targetStockRows } = await supabase
-      .from('stock_levels')
-      .select('id, quantity_on_hand')
-      .eq('warehouse_id', targetWarehouseId)
-      .eq('product_id', item.product_id)
-      .order('updated_at', { ascending: false });
+    // 1. Add to stock_levels (sync multi-batch rows via RPC when available)
+    let batchSynced = false;
+    try {
+      const { data: srcWh } = await supabase
+        .from('warehouses')
+        .select('id')
+        .eq('branch_id', (item as any).from_branch_id || '')
+        .eq('is_active', true)
+        .limit(1)
+        .maybeSingle();
+      if (srcWh?.id && targetWarehouseId) {
+        const { data: rpcRes, error: rpcErr } = await supabase.rpc('transfer_batches_between_warehouses', {
+          p_source_warehouse_id: srcWh.id,
+          p_destination_warehouse_id: targetWarehouseId,
+          p_product_id: item.product_id,
+          p_qty: qty,
+          p_reference: (item as any).transfer_id || null,
+        });
+        if (!rpcErr && rpcRes?.has_batches !== false) {
+          batchSynced = true;
+        }
+      }
+    } catch {
+      // Fall back to direct stock_levels update below
+    }
 
-    const primaryRow = targetStockRows && targetStockRows.length > 0 ? targetStockRows[0] : null;
-    if (primaryRow) {
-      const currentTargetQty = Number(primaryRow.quantity_on_hand || 0);
-      const newTargetQty = currentTargetQty + qty;
-
-      await supabase
+    if (!batchSynced) {
+      const { data: targetStockRows } = await supabase
         .from('stock_levels')
-        .update({
-          quantity_on_hand: newTargetQty,
-          branch_id: toBranchId || null,
-          updated_at: nowIso,
-        })
-        .eq('id', primaryRow.id);
-    } else {
-      await supabase.from('stock_levels').upsert(
-        {
-          tenant_id: DEFAULT_TENANT_ID,
-          warehouse_id: targetWarehouseId,
-          branch_id: toBranchId || null,
-          product_id: item.product_id,
-          quantity_on_hand: qty,
-          quantity_reserved: 0,
-          reorder_point: 5,
-          updated_at: nowIso,
-        },
-        { onConflict: 'warehouse_id,product_id' }
-      );
+        .select('id, quantity_on_hand')
+        .eq('warehouse_id', targetWarehouseId)
+        .eq('product_id', item.product_id)
+        .order('updated_at', { ascending: false });
+
+      const primaryRow = targetStockRows && targetStockRows.length > 0 ? targetStockRows[0] : null;
+      if (primaryRow) {
+        const currentTargetQty = Number(primaryRow.quantity_on_hand || 0);
+        const newTargetQty = currentTargetQty + qty;
+
+        await supabase
+          .from('stock_levels')
+          .update({
+            quantity_on_hand: newTargetQty,
+            branch_id: toBranchId || null,
+            updated_at: nowIso,
+          })
+          .eq('id', primaryRow.id);
+      } else {
+        await supabase.from('stock_levels').upsert(
+          {
+            tenant_id: DEFAULT_TENANT_ID,
+            warehouse_id: targetWarehouseId,
+            branch_id: toBranchId || null,
+            product_id: item.product_id,
+            quantity_on_hand: qty,
+            quantity_reserved: 0,
+            reorder_point: 5,
+            updated_at: nowIso,
+          },
+          { onConflict: 'warehouse_id,product_id' }
+        );
+      }
     }
 
     // 2. If special item and receiving branch has active shift, sync shift_modaka_entries
