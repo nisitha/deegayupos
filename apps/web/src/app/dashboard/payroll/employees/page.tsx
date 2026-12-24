@@ -15,6 +15,7 @@ import {
 import { payrollEmployeesApi } from '../../../../lib/payroll-api';
 import { PayrollEmployee } from '../../../../lib/payroll-calculator';
 import { supabase } from '../../../../lib/supabase';
+import { useTenantBranch } from '../../../../context/tenant-branch-context';
 
 function formatCurrency(amount: number): string {
   return `Rs. ${Number(amount || 0).toLocaleString('en-US', {
@@ -24,10 +25,67 @@ function formatCurrency(amount: number): string {
 }
 
 export default function PayrollEmployeesPage() {
+  const { isOwner, business, user } = useTenantBranch();
   const [employees, setEmployees] = useState<PayrollEmployee[]>([]);
   const [branches, setBranches] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
+
+  // Permanent Branch Transfer modal state
+  const [transferEmployee, setTransferEmployee] = useState<PayrollEmployee | null>(null);
+  const [transferBranchId, setTransferBranchId] = useState('');
+  const [transferEffectiveDate, setTransferEffectiveDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [transferReason, setTransferReason] = useState('');
+  const [transferSaving, setTransferSaving] = useState(false);
+
+  const handleConfirmPermanentTransfer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!transferEmployee || !transferBranchId || !transferReason.trim()) {
+      alert('Please select a destination branch and enter a reason.');
+      return;
+    }
+    if (transferBranchId === transferEmployee.branch_id) {
+      alert('Please select a different branch than the current branch.');
+      return;
+    }
+    setTransferSaving(true);
+    try {
+      const oldBranch = branches.find((b) => b.id === transferEmployee.branch_id);
+      const newBranch = branches.find((b) => b.id === transferBranchId);
+      const { error } = await supabase
+        .from('payroll_employees')
+        .update({ branch_id: transferBranchId })
+        .eq('id', transferEmployee.id);
+      if (error) throw error;
+
+      await supabase.from('audit_logs').insert({
+        tenant_id: business?.id || null,
+        user_id: user?.id || null,
+        action: 'OWNER_PERMANENT_BRANCH_TRANSFER',
+        entity_type: 'payroll_employees',
+        entity_id: transferEmployee.id,
+        details: {
+          employee_id: transferEmployee.id,
+          employee_name: transferEmployee.full_name,
+          old_branch_id: transferEmployee.branch_id,
+          old_branch_name: oldBranch?.name || null,
+          new_branch_id: transferBranchId,
+          new_branch_name: newBranch?.name || null,
+          effective_date: transferEffectiveDate,
+          reason: transferReason.trim(),
+        },
+      });
+
+      showToast(`Transferred ${transferEmployee.full_name} to ${newBranch?.name || 'new branch'}.`);
+      setTransferEmployee(null);
+      setTransferReason('');
+      await loadData(true);
+    } catch (err: any) {
+      alert(err?.message || 'Failed to transfer employee.');
+    } finally {
+      setTransferSaving(false);
+    }
+  };
 
   // Filters
   const [searchQuery, setSearchQuery] = useState('');
@@ -49,7 +107,7 @@ export default function PayrollEmployeesPage() {
     branch_id: '',
     salary_type: 'DAILY' as 'DAILY' | 'MONTHLY',
     normal_daily_rate: '1200.00',
-    holiday_daily_rate: '2800.00',
+    holiday_daily_rate: '2400.00',
     basic_salary: '0.00',
     ot_rate_type: 'FORMULA' as 'FORMULA' | 'FIXED_HOURLY',
     fixed_ot_rate: '0.00',
@@ -363,21 +421,21 @@ export default function PayrollEmployeesPage() {
         {/* Employee Table */}
         <section className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-[#0F172A] text-white uppercase tracking-wider text-[11px] font-semibold border-b border-slate-800">
-                <tr>
-                  <th className="px-4 py-3.5">Code & Staff Name</th>
-                  <th className="px-4 py-3.5">Contact & NIC</th>
-                  <th className="px-4 py-3.5">Assigned Branch</th>
-                  <th className="px-4 py-3.5">Wage Model & Rates</th>
-                  <th className="px-4 py-3.5">Overtime Rule</th>
-                  <th className="px-4 py-3.5">Shift Window</th>
-                  <th className="px-4 py-3.5 text-center">EPF/ETF</th>
-                  <th className="px-4 py-3.5 text-center">Status</th>
-                  <th className="px-4 py-3.5 text-right">Actions</th>
+            <table className="deegayu-card-list deegayu-report-cards w-full text-left text-xs" role="table">
+              <thead className="bg-[#0F172A] text-white uppercase tracking-wider text-[11px] font-semibold border-b border-slate-800" role="rowgroup">
+                <tr role="row">
+                  <th className="px-4 py-3.5" role="columnheader">Code & Staff Name</th>
+                  <th className="px-4 py-3.5" role="columnheader">Contact & NIC</th>
+                  <th className="px-4 py-3.5" role="columnheader">Assigned Branch</th>
+                  <th className="px-4 py-3.5" role="columnheader">Wage Model & Rates</th>
+                  <th className="px-4 py-3.5" role="columnheader">Overtime Rule</th>
+                  <th className="px-4 py-3.5" role="columnheader">Shift Window</th>
+                  <th className="px-4 py-3.5 text-center" role="columnheader">EPF/ETF</th>
+                  <th className="px-4 py-3.5 text-center" role="columnheader">Status</th>
+                  <th className="px-4 py-3.5 text-right" role="columnheader">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 text-slate-800">
+              <tbody className="divide-y divide-slate-100 text-slate-800" role="rowgroup">
                 {loading ? (
                   <tr>
                     <td colSpan={9} className="px-4 py-12 text-center text-slate-400">
@@ -395,21 +453,21 @@ export default function PayrollEmployeesPage() {
                   </tr>
                 ) : (
                   filteredEmployees.map((emp) => (
-                    <tr key={emp.id} className="hover:bg-slate-50/80 transition">
+                    <tr key={emp.id} className="hover:bg-slate-50/80 transition" role="row" data-phone-record="">
                       {/* Code & Name */}
-                      <td className="px-4 py-3.5">
+                      <td className="px-4 py-3.5" role="cell" data-phone-field="">
                         <div className="font-bold text-slate-900">{emp.full_name}</div>
                         <span className="font-mono text-[11px] text-slate-500 font-semibold">{emp.emp_code}</span>
                       </td>
 
                       {/* Contact & NIC */}
-                      <td className="px-4 py-3.5 text-slate-600">
+                      <td className="px-4 py-3.5 text-slate-600" role="cell" data-phone-field="Contact & NIC">
                         <div>{emp.phone || '—'}</div>
                         <div className="text-[10px] text-slate-400 font-mono">NIC: {emp.nic || '—'}</div>
                       </td>
 
                       {/* Branch */}
-                      <td className="px-4 py-3.5">
+                      <td className="px-4 py-3.5" role="cell" data-phone-field="Assigned Branch">
                         <span className="inline-flex items-center gap-1 font-semibold text-slate-800">
                           <Building2 className="w-3.5 h-3.5 text-slate-400" />
                           {emp.branch_name || 'All Branches'}
@@ -417,7 +475,7 @@ export default function PayrollEmployeesPage() {
                       </td>
 
                       {/* Wage Model */}
-                      <td className="px-4 py-3.5">
+                      <td className="px-4 py-3.5" role="cell" data-phone-field="Wage Model & Rates">
                         {emp.salary_type === 'DAILY' ? (
                           <div>
                             <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
@@ -443,7 +501,7 @@ export default function PayrollEmployeesPage() {
                       </td>
 
                       {/* OT Rule */}
-                      <td className="px-4 py-3.5">
+                      <td className="px-4 py-3.5" role="cell" data-phone-field="Overtime Rule">
                         {emp.ot_rate_type === 'FORMULA' ? (
                           <span className="text-[11px] text-slate-700 font-medium">
                             Formula (1.5x / 2.0x)
@@ -456,13 +514,13 @@ export default function PayrollEmployeesPage() {
                       </td>
 
                       {/* Shift Window */}
-                      <td className="px-4 py-3.5 text-slate-600 font-mono text-[11px]">
+                      <td className="px-4 py-3.5 text-slate-600 font-mono text-[11px]" role="cell" data-phone-field="Shift Window">
                         <div>{emp.shift_start_time || '08:30'} – {emp.shift_end_time || '17:30'}</div>
                         <div className="text-[10px] text-slate-400">Break: {emp.break_minutes}m</div>
                       </td>
 
                       {/* EPF/ETF */}
-                      <td className="px-4 py-3.5 text-center">
+                      <td className="px-4 py-3.5 text-center" role="cell" data-phone-field="EPF/ETF">
                         {emp.epf_etf_eligible ? (
                           <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
                             20% C-Form
@@ -475,7 +533,7 @@ export default function PayrollEmployeesPage() {
                       </td>
 
                       {/* Status */}
-                      <td className="px-4 py-3.5 text-center">
+                      <td className="px-4 py-3.5 text-center" role="cell" data-phone-field="Status">
                         {emp.status === 'ACTIVE' ? (
                           <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800">
                             Active
@@ -488,14 +546,31 @@ export default function PayrollEmployeesPage() {
                       </td>
 
                       {/* Actions */}
-                      <td className="px-4 py-3.5 text-right">
-                        <button
-                          onClick={() => handleOpenEditModal(emp)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 bg-slate-100 hover:bg-indigo-50 hover:text-indigo-600 text-slate-700 rounded text-xs font-semibold transition cursor-pointer"
-                        >
-                          <Edit2 className="w-3 h-3" />
-                          <span>Edit</span>
-                        </button>
+                      <td className="px-4 py-3.5 text-right" role="cell" data-phone-field="Actions">
+                        <div className="inline-flex items-center gap-1.5">
+                          {isOwner && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setTransferEmployee(emp);
+                                setTransferBranchId(emp.branch_id || '');
+                                setTransferEffectiveDate(new Date().toISOString().slice(0, 10));
+                                setTransferReason('');
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded text-xs font-semibold transition cursor-pointer"
+                            >
+                              <Building2 className="w-3 h-3" />
+                              <span>Transfer</span>
+                            </button>
+                          )}
+                          <button
+                            onClick={() => handleOpenEditModal(emp)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 bg-slate-100 hover:bg-indigo-50 hover:text-indigo-600 text-slate-700 rounded text-xs font-semibold transition cursor-pointer"
+                          >
+                            <Edit2 className="w-3 h-3" />
+                            <span>Edit</span>
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))
@@ -505,6 +580,81 @@ export default function PayrollEmployeesPage() {
           </div>
         </section>
       </div>
+
+      {/* Permanent Branch Transfer Modal (Owner Only) */}
+      {transferEmployee && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs">
+          <form
+            onSubmit={handleConfirmPermanentTransfer}
+            className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4 text-xs"
+          >
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+              <div>
+                <h3 className="text-sm font-extrabold text-slate-900">Permanent Branch Transfer</h3>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  {transferEmployee.full_name} — historical shifts &amp; attendance stay unchanged.
+                </p>
+              </div>
+              <button type="button" onClick={() => setTransferEmployee(null)} className="p-1 rounded-lg hover:bg-slate-100 text-slate-400">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">New Permanent Branch *</label>
+              <select
+                required
+                value={transferBranchId}
+                onChange={(e) => setTransferBranchId(e.target.value)}
+                className="w-full py-2 px-3 bg-white border border-slate-200 rounded-lg text-xs"
+              >
+                <option value="">Select branch...</option>
+                {branches.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name} {b.id === transferEmployee.branch_id ? '(Current)' : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">Effective Date *</label>
+              <input
+                type="date"
+                required
+                value={transferEffectiveDate}
+                onChange={(e) => setTransferEffectiveDate(e.target.value)}
+                className="w-full py-2 px-3 bg-white border border-slate-200 rounded-lg text-xs font-mono"
+              />
+            </div>
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">Reason *</label>
+              <input
+                type="text"
+                required
+                placeholder="e.g. Permanent reassignment by Owner"
+                value={transferReason}
+                onChange={(e) => setTransferReason(e.target.value)}
+                className="w-full py-2 px-3 bg-white border border-slate-200 rounded-lg text-xs"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setTransferEmployee(null)}
+                className="px-4 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={transferSaving}
+                className="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold cursor-pointer disabled:opacity-50"
+              >
+                {transferSaving ? 'Transferring...' : 'Confirm Transfer'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* ====================================================================
           ADD / EDIT EMPLOYEE MODAL
@@ -777,6 +927,12 @@ export default function PayrollEmployeesPage() {
                   </div>
                 </label>
               </div>
+
+              {!editingEmployee && (
+                <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                  Note: Adding a payroll employee does not create a POS login account. Provision Auth/POS login separately in Staff / Auth management when required.
+                </p>
+              )}
 
               {/* Modal Actions */}
               <div className="flex items-center justify-end gap-2.5 pt-4 border-t border-slate-100">

@@ -29,7 +29,78 @@ import { uploadStoreLogo } from '../../../lib/upload-store-logo';
 import { supabase } from '../../../lib/supabase';
 
 export default function SettingsDocumentPage() {
-  const { business, refreshProfile, hasPermission } = useTenantBranch();
+  const { business, refreshProfile, hasPermission, isOwner, user } = useTenantBranch();
+  const [newBranchName, setNewBranchName] = useState('');
+  const [newBranchCode, setNewBranchCode] = useState('');
+  const [newBranchPhone, setNewBranchPhone] = useState('');
+  const [newBranchAddress, setNewBranchAddress] = useState('');
+  const [creatingBranch, setCreatingBranch] = useState(false);
+
+  const handleCreateBranch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isOwner) return;
+    const name = newBranchName.trim();
+    const code = (newBranchCode.trim() || name.slice(0, 3)).toUpperCase();
+    if (!name) {
+      alert('Please enter a branch name.');
+      return;
+    }
+    setCreatingBranch(true);
+    try {
+      const { data: branchRow, error: bErr } = await supabase
+        .from('branches')
+        .insert({
+          tenant_id: business?.id || null,
+          name,
+          code,
+          phone: newBranchPhone.trim() || null,
+          address: newBranchAddress.trim() || null,
+          is_active: true,
+        })
+        .select('id, name, code')
+        .single();
+      if (bErr) throw bErr;
+
+      const { data: whRow, error: wErr } = await supabase
+        .from('warehouses')
+        .insert({
+          tenant_id: business?.id || null,
+          branch_id: branchRow.id,
+          name: `${name} Warehouse`,
+          code: `${code}-WH`,
+          is_active: true,
+        })
+        .select('id, name')
+        .single();
+      if (wErr) throw wErr;
+
+      await supabase.from('audit_logs').insert({
+        tenant_id: business?.id || null,
+        user_id: user?.id || null,
+        action: 'OWNER_ADD_BRANCH',
+        entity_type: 'branches',
+        entity_id: branchRow.id,
+        details: {
+          branch_id: branchRow.id,
+          branch_name: branchRow.name,
+          branch_code: branchRow.code,
+          warehouse_id: whRow.id,
+          warehouse_name: whRow.name,
+        },
+      });
+
+      setNewBranchName('');
+      setNewBranchCode('');
+      setNewBranchPhone('');
+      setNewBranchAddress('');
+      await refreshProfile();
+      alert(`Branch "${branchRow.name}" and linked warehouse "${whRow.name}" created.`);
+    } catch (err: any) {
+      alert(err?.message || 'Failed to create branch');
+    } finally {
+      setCreatingBranch(false);
+    }
+  };
 
   // 1. Store Identity & Contact States
   const [storeName, setStoreName] = useState('DEEGAYU WEDA MADHURA');
@@ -634,6 +705,62 @@ export default function SettingsDocumentPage() {
                 </div>
               </div>
             </div>
+
+            {isOwner && (
+              <form
+                onSubmit={handleCreateBranch}
+                className="bg-white rounded-3xl border border-indigo-200 p-6 shadow-sm space-y-4"
+              >
+                <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">Add New Branch (Owner Only)</h3>
+                    <p className="text-[11px] text-slate-500">
+                      Creates both the branch record and its linked retail warehouse, logged to audit logs.
+                    </p>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <input
+                    type="text"
+                    required
+                    placeholder="Branch Name (e.g. Kurunegala)"
+                    value={newBranchName}
+                    onChange={(e) => setNewBranchName(e.target.value)}
+                    className="px-3 py-2 rounded-xl border border-slate-200 text-xs"
+                  />
+                  <input
+                    type="text"
+                    placeholder="Branch Code (e.g. KUR)"
+                    value={newBranchCode}
+                    onChange={(e) => setNewBranchCode(e.target.value)}
+                    className="px-3 py-2 rounded-xl border border-slate-200 text-xs uppercase font-mono"
+                  />
+                  <input
+                    type="text"
+                    placeholder="Phone (optional)"
+                    value={newBranchPhone}
+                    onChange={(e) => setNewBranchPhone(e.target.value)}
+                    className="px-3 py-2 rounded-xl border border-slate-200 text-xs"
+                  />
+                  <input
+                    type="text"
+                    placeholder="Address (optional)"
+                    value={newBranchAddress}
+                    onChange={(e) => setNewBranchAddress(e.target.value)}
+                    className="px-3 py-2 rounded-xl border border-slate-200 text-xs"
+                  />
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={creatingBranch}
+                    className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    {creatingBranch ? 'Creating...' : 'Create Branch & Warehouse'}
+                  </button>
+                </div>
+              </form>
+            )}
 
             {/* 2. Branch Location, Contact & VAT Details */}
             <div className="bg-white rounded-3xl border border-slate-200/90 p-6 shadow-sm space-y-4">
