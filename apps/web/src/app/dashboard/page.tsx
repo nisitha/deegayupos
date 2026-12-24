@@ -1,8 +1,11 @@
 'use client';
 
-import React, { useEffect, useState, useCallback, useMemo, useTransition, useRef } from 'react';
+import React, { useEffect, useState, useCallback, useMemo, useTransition, useRef, useSyncExternalStore } from 'react';
 import Link from 'next/link';
+import { createPortal } from 'react-dom';
 import { ExpiringStockWidget } from '../../components/dashboard/expiring-stock-widget';
+import { SpecialStockLowAlertBanner } from '../../components/dashboard/special-stock-low-alert';
+import { MobileOwnerOverview } from '../../components/dashboard/mobile-owner-overview';
 import {
   CheckCircle2,
   DollarSign,
@@ -12,6 +15,7 @@ import {
   CreditCard,
   PlusCircle,
   ArrowUpRight,
+  ArrowLeft,
   Clock,
   Sparkles,
   RefreshCw,
@@ -22,7 +26,6 @@ import {
   PlayCircle,
   Layers,
   Building2,
-  Calendar,
   User,
   ArrowUpDown,
   X,
@@ -69,6 +72,24 @@ import {
 // ============================================================================
 // CONSTANTS & 3 OPERATING BRANCHES (NO MAIN STORE)
 // ============================================================================
+function OwnerDashboardTable({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <>
+      <p className="px-4 py-2 text-xs font-medium text-slate-600 lg:hidden">
+        Swipe the table to see all columns.
+      </p>
+      <div
+        role="region"
+        aria-label={label}
+        tabIndex={0}
+        className="max-w-full overflow-x-auto overscroll-x-contain focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-blue-500"
+      >
+        {children}
+      </div>
+    </>
+  );
+}
+
 const ACTIVE_BRANCHES = [
   { id: '00f4cdcb-7d1c-4026-b57a-6e66c33b0c54', name: 'Alawwa', code: 'ALW', warehouseId: '42f1fe9d-7e44-48eb-8eb0-10a6439b5619' },
   { id: 'fa68e4a0-a515-44c8-a082-5b5590366658', name: 'Dambadeniya', code: 'DAM', warehouseId: '6e8904dd-b753-434e-a22d-2d8e428f0a02' },
@@ -90,6 +111,34 @@ const BRANCH_TO_WAREHOUSE: Record<string, string> = {
 };
 
 type DatePreset = 'today' | 'yesterday' | 'this_week' | '7days' | 'this_month' | 'last_month' | '30days' | 'custom';
+
+const PHONE_LAYOUT = '(max-width: 639px), (max-width: 950px) and (max-height: 500px) and (pointer: coarse)';
+const MOBILE_OWNER_PERIOD_LABELS: Record<DatePreset, string> = {
+  today: 'Today',
+  yesterday: 'Yesterday',
+  this_week: 'This week',
+  '7days': 'Last 7 days',
+  this_month: 'This month',
+  last_month: 'Last month',
+  '30days': 'Last 30 days',
+  custom: 'Custom range',
+};
+
+function subscribeToPhoneLayout(onChange: () => void) {
+  const query = window.matchMedia(PHONE_LAYOUT);
+  query.addEventListener('change', onChange);
+  return () => query.removeEventListener('change', onChange);
+}
+const getPhoneLayout = () => window.matchMedia(PHONE_LAYOUT).matches;
+const getServerPhoneLayout = () => false;
+
+interface MobileReportStatus {
+  key: string;
+  salesReady: boolean;
+  costsReady: boolean;
+  paymentReady: boolean;
+  stockReady: boolean;
+}
 
 // ============================================================================
 // DATE BOUNDARY HELPER (Asia/Colombo UTC+05:30)
@@ -468,6 +517,8 @@ interface MasterDataCache {
   stockLevels: RawStockLevel[];
   cashierOptions: { id: string; fullName: string }[];
   usersMap: Map<string, any>;
+  mobileStockReady: boolean;
+  mobileCostsReady: boolean;
   timestamp: number;
 }
 
@@ -557,6 +608,8 @@ async function fetchMasterData(forceRefresh = false): Promise<MasterDataCache> {
     stockLevels,
     cashierOptions,
     usersMap,
+    mobileStockReady: !stockRes.error && Array.isArray(stockRes.data),
+    mobileCostsReady: [p0, p1, p2, p3, p4].every((r) => !r.error),
     timestamp: now,
   };
 
@@ -570,6 +623,10 @@ interface DateRangeDataset {
   modakaEntries: RawModakaEntry[];
   reconciliations: RawReconciliation[];
   activity: DashboardActivityItem[];
+  mobileSalesReady: boolean;
+  mobileCostsReady: boolean;
+  mobilePaymentReady: boolean;
+  mobileStockReady: boolean;
   timestamp: number;
 }
 
@@ -776,6 +833,10 @@ async function fetchDateRangeDataset(
     modakaEntries: allModaka,
     reconciliations: mappedRecs,
     activity: (actRes?.data as any) || [],
+    mobileSalesReady: [s0, s1, s2, sh0, sh1, shEnded, ...modakaResults].every((r) => !r.error),
+    mobileCostsReady: mData.mobileCostsReady && itemResults.every((r) => !r.error),
+    mobilePaymentReady: paymentResults.every((r) => !r.error),
+    mobileStockReady: mData.mobileStockReady,
     timestamp: Date.now(),
   };
 }
@@ -819,6 +880,10 @@ export default function DashboardPage() {
   const [isNavigatingRange, setIsNavigatingRange] = useState(false);
   const [isRevalidating, setIsRevalidating] = useState(false);
   const [isTabPending, startTabTransition] = useTransition();
+  const [mobileReport, setMobileReport] = useState<MobileReportStatus | null>(null);
+  const [mobileDetailsOpen, setMobileDetailsOpen] = useState(false);
+  const mobileFocusTarget = useRef<string | null>(null);
+  const isPhone = useSyncExternalStore(subscribeToPhoneLayout, getPhoneLayout, getServerPhoneLayout);
 
   const [isMounted, setIsMounted] = useState(false);
   const [isSplitModalOpen, setIsSplitModalOpen] = useState(false);
@@ -841,13 +906,18 @@ export default function DashboardPage() {
 
   const [pendingCheques, setPendingCheques] = useState<PendingChequeItem[]>([]);
   const [isLoadingCheques, setIsLoadingCheques] = useState<boolean>(false);
+  const [mobileChequeStatus, setMobileChequeStatus] = useState<{ branch: string; ready: boolean } | null>(null);
+  const chequeRequestVersion = useRef(0);
   const [clearingChequeId, setClearingChequeId] = useState<string | null>(null);
   const [chequeActionToast, setChequeActionToast] = useState<string | null>(null);
 
   const fetchPendingCheques = useCallback(async () => {
+    const requestVersion = ++chequeRequestVersion.current;
     setIsLoadingCheques(true);
     try {
       const res = await procurementApi.getUpcomingCheques(selectedBranch);
+      if (chequeRequestVersion.current !== requestVersion) return;
+      setMobileChequeStatus({ branch: selectedBranch, ready: Boolean(res.success && res.data) });
       if (res.success && res.data) {
         setPendingCheques(
           res.data.map((g: any) => ({
@@ -857,9 +927,12 @@ export default function DashboardPage() {
         );
       }
     } catch (e) {
+      if (chequeRequestVersion.current === requestVersion) {
+        setMobileChequeStatus({ branch: selectedBranch, ready: false });
+      }
       console.warn('[Dashboard] fetchPendingCheques error:', e);
     } finally {
-      setIsLoadingCheques(false);
+      if (chequeRequestVersion.current === requestVersion) setIsLoadingCheques(false);
     }
   }, [selectedBranch]);
 
@@ -1100,8 +1173,28 @@ export default function DashboardPage() {
   // ============================================================================
   // BULK EXECUTIVE DATA FETCHER (SILENT REAL-TIME BACKGROUND SYNC)
   // ============================================================================
+  const applyMobileReportStatus = useCallback((key: string, dataset: DateRangeDataset | null) => {
+    setMobileReport({
+      key,
+      salesReady: dataset?.mobileSalesReady === true,
+      costsReady: dataset?.mobileCostsReady === true,
+      paymentReady: dataset?.mobilePaymentReady === true,
+      stockReady: dataset?.mobileStockReady === true,
+    });
+  }, []);
+
+  useEffect(() => {
+    const target = mobileFocusTarget.current;
+    if (!isPhone || !target) return;
+    mobileFocusTarget.current = null;
+    const element = document.getElementById(target) || document.getElementById('owner-mobile-analytics-back');
+    element?.focus({ preventScroll: true });
+    element?.scrollIntoView({ block: 'start' });
+  }, [isPhone, mobileDetailsOpen]);
+
   const isFetchingRef = useRef(false);
   const hasPendingBackgroundFetchRef = useRef(false);
+  const hasPendingVisibleFetchRef = useRef(false);
   const realtimeTimerRef = useRef<NodeJS.Timeout | null>(null);
 
   const fetchExecutiveData = useCallback(
@@ -1118,6 +1211,7 @@ export default function DashboardPage() {
       if (isFetchingRef.current) {
         hasPendingBackgroundFetchRef.current = true;
         if (!silent) {
+          hasPendingVisibleFetchRef.current = true;
           setIsNavigatingRange(true);
         }
         return;
@@ -1136,6 +1230,7 @@ export default function DashboardPage() {
           setShifts(cached.shifts);
           setModakaEntries(cached.modakaEntries);
           setReconciliations(cached.reconciliations);
+          applyMobileReportStatus(cacheKey, cached);
           if (cached.activity) setActivity(cached.activity);
           setLoading(false);
 
@@ -1171,7 +1266,9 @@ export default function DashboardPage() {
         setModakaEntries(dataset.modakaEntries);
         setReconciliations(dataset.reconciliations);
         setActivity(dataset.activity);
+        applyMobileReportStatus(cacheKey, dataset);
       } catch (err) {
+        applyMobileReportStatus(cacheKey, null);
         console.error('[Dashboard] Telemetry query error:', err);
       } finally {
         isFetchingRef.current = false;
@@ -1182,12 +1279,14 @@ export default function DashboardPage() {
         }
         // Execute trailing background refresh if updates were queued while in flight
         if (hasPendingBackgroundFetchRef.current) {
+          const silent = !hasPendingVisibleFetchRef.current;
           hasPendingBackgroundFetchRef.current = false;
-          fetchExecutiveDataRef.current({ forceRefresh: true, silent: true });
+          hasPendingVisibleFetchRef.current = false;
+          fetchExecutiveDataRef.current({ forceRefresh: true, silent });
         }
       }
     },
-    [isOwner, datePreset, customStart, customEnd]
+    [isOwner, datePreset, customStart, customEnd, applyMobileReportStatus]
   );
 
   const fetchExecutiveDataRef = useRef(fetchExecutiveData);
@@ -2211,9 +2310,74 @@ export default function DashboardPage() {
     selectedBranch === 'ALL'
       ? 'All Branches'
       : BRANCH_MAP[selectedBranch] || 'Branch';
+  const selectDashboardBranch = (branch: string) => {
+    setSelectedBranch(branch);
+    setSelectedBranchId(branch === 'ALL' ? null : branch);
+  };
+
+  if (isPhone && !mobileDetailsOpen && !isPinModalOpen && !isSplitModalOpen) {
+    const currentKey = getCacheKey(datePreset, customStart, customEnd);
+    const hasCurrentRange = mobileReport?.key === currentKey;
+    const canUseSales = mobileReport?.salesReady && (selectedMethod === 'ALL' || mobileReport.paymentReady);
+    const activeWarehouse = BRANCH_TO_WAREHOUSE[selectedBranch];
+    const hasBranchStock = stockLevels.some((stock) => !activeWarehouse || stock.warehouse_id === activeWarehouse);
+    const periodLabel = datePreset === 'custom'
+      ? customStart + ' to ' + customEnd
+      : MOBILE_OWNER_PERIOD_LABELS[datePreset];
+
+    return (
+      <MobileOwnerOverview
+        branches={[{ id: 'ALL', name: 'All branches' }, ...ACTIVE_BRANCHES]}
+        branch={selectedBranch}
+        branchLabel={activeBranchName}
+        onBranchChange={selectDashboardBranch}
+        period={datePreset}
+        periodLabel={periodLabel}
+        onPeriodChange={setDatePreset}
+        hasDetailsFilters={selectedShift !== 'ALL' || selectedCashier !== 'ALL' || selectedChannel !== 'ALL' || selectedMethod !== 'ALL'}
+        salesStatus={!hasCurrentRange ? 'loading' : canUseSales ? 'ready' : 'unavailable'}
+        salesTotal={formatCurrency(combinedGross)}
+        hasSales={combinedBills > 0 || combinedGross !== 0 || specialAnalytics.units > 0}
+        billCount={combinedBills}
+        profit={mobileReport?.costsReady ? formatCurrency(combinedNetProfit) : null}
+        stockStatus={!mobileReport ? 'loading' : mobileReport.stockReady ? 'ready' : 'unavailable'}
+        lowStockCount={hasBranchStock ? branchLowStockCount : null}
+        checkStatus={isLoadingCheques || mobileChequeStatus?.branch !== selectedBranch ? 'loading' : mobileChequeStatus.ready ? 'ready' : 'unavailable'}
+        dueChequeCount={chequeKPIs.dueOrOverdueCount}
+        pendingAccessCount={pendingBranchRequests.length}
+        refreshing={!hasCurrentRange || isNavigatingRange || isRevalidating}
+        onRefresh={() => {
+          fetchExecutiveData({ forceRefresh: true, silent: false });
+          fetchPendingCheques();
+          fetchBranchAccessRequests();
+        }}
+        onOpenDetails={(section) => {
+          mobileFocusTarget.current = section === 'cheques'
+            ? 'owner-supplier-cheques'
+            : section === 'access'
+              ? 'owner-branch-access-requests'
+              : 'owner-mobile-analytics-back';
+          setMobileDetailsOpen(true);
+        }}
+      />
+    );
+  }
 
   return (
-    <MotionPageShell className="space-y-6">
+    <MotionPageShell className="w-full min-w-0 space-y-4 sm:space-y-6">
+      {isPhone && (
+        <button
+          id="owner-mobile-analytics-back"
+          type="button"
+          onClick={() => {
+            mobileFocusTarget.current = 'owner-mobile-heading';
+            setMobileDetailsOpen(false);
+          }}
+          className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 text-sm font-semibold text-slate-800 shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600"
+        >
+          <ArrowLeft aria-hidden="true" className="h-4 w-4" /> Back to overview
+        </button>
+      )}
       {/* Sleek Top Progress Bar during cache revalidation or date navigation */}
       {(isNavigatingRange || isRevalidating) && (
         <div className="fixed top-0 left-0 right-0 h-1 bg-gradient-to-r from-blue-600 via-indigo-600 to-purple-600 animate-pulse z-50 pointer-events-none" />
@@ -2223,10 +2387,10 @@ export default function DashboardPage() {
           PAGE TITLE & EXECUTIVE FILTERS BAR (PART 1)
       ===================================================================== */}
       <div className="flex flex-col gap-3">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-          <div>
-            <div className="flex items-center gap-2.5">
-              <h1 className="text-2xl font-bold tracking-tight text-slate-900">Executive Command Center</h1>
+        <div className="flex min-w-0 flex-col gap-4 xl:flex-row xl:items-center xl:justify-between">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h1 className="text-xl font-bold tracking-tight sm:text-2xl text-slate-900">Executive Command Center</h1>
               <span className="text-xs px-2.5 py-0.5 rounded-full font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200/60 flex items-center gap-1">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
                 Live Multi-Dimensional Analytics
@@ -2237,23 +2401,23 @@ export default function DashboardPage() {
             </p>
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:flex-wrap xl:shrink-0">
             <button
               onClick={() => {
                 setIsPinModalOpen(true);
                 fetchCurrentOwnerPin();
               }}
-              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-50 border border-amber-300 text-xs font-semibold text-amber-900 hover:bg-amber-100 shadow-2xs transition-colors cursor-pointer"
+              className="flex min-h-11 min-w-0 items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl sm:min-h-9 sm:px-3 bg-amber-50 border border-amber-300 text-xs font-semibold text-amber-900 hover:bg-amber-100 shadow-2xs transition-colors cursor-pointer"
               title="Manage Owner Master PIN for cross-branch cashier access authorization"
             >
-              <KeyRound className="w-3.5 h-3.5 text-amber-700" />
+              <KeyRound className="w-3.5 h-3.5 shrink-0 text-amber-700" />
               <span>Override PIN: <strong className="font-mono text-amber-950 font-bold">{ownerPinCurrent || '2580'}</strong></span>
             </button>
 
             <button
               onClick={() => fetchExecutiveData({ forceRefresh: true, silent: false })}
               disabled={loading || isNavigatingRange}
-              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 shadow-2xs transition-colors disabled:opacity-50 cursor-pointer"
+              className="flex min-h-11 min-w-0 items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl sm:min-h-9 sm:px-3 bg-white border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 shadow-2xs transition-colors disabled:opacity-50 cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${(loading || isNavigatingRange || isRevalidating) ? 'animate-spin text-blue-600' : ''}`} />
               <span>Refresh</span>
@@ -2261,11 +2425,11 @@ export default function DashboardPage() {
 
             <Link
               href="/dashboard/pos"
-              className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-[#005BD3] hover:bg-[#004bb5] text-white font-semibold text-xs shadow-pos-btn transition-all group"
+              className="col-span-2 flex min-h-11 items-center justify-center gap-2 px-3.5 py-2 rounded-xl sm:min-h-9 bg-[#005BD3] hover:bg-[#004bb5] text-white font-semibold text-xs shadow-pos-btn transition-all group"
             >
               <Store className="w-3.5 h-3.5" />
               <span>Open POS Terminal</span>
-              <kbd className="text-[10px] bg-white/20 px-1.5 py-0.5 rounded font-mono font-semibold text-white/90">
+              <kbd className="hidden text-[10px] bg-white/20 lg:inline-block px-1.5 py-0.5 rounded font-mono font-semibold text-white/90">
                 F1
               </kbd>
             </Link>
@@ -2287,7 +2451,7 @@ export default function DashboardPage() {
 
         {/* LIVE PENDING CROSS-BRANCH ACCESS REQUESTS ALERT */}
         {pendingBranchRequests.length > 0 && (
-          <div className="p-4 sm:p-5 rounded-2xl bg-amber-500/10 border-2 border-amber-400/80 text-amber-950 shadow-md animate-in fade-in zoom-in-95 duration-200">
+          <div id="owner-branch-access-requests" tabIndex={-1} className="p-4 sm:p-5 rounded-2xl bg-amber-500/10 border-2 border-amber-400/80 text-amber-950 shadow-md animate-in fade-in zoom-in-95 duration-200">
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-3 border-b border-amber-300/60">
               <div className="flex items-center gap-3">
                 <span className="p-2.5 rounded-xl bg-amber-500/20 text-amber-800 shrink-0">
@@ -2396,7 +2560,7 @@ export default function DashboardPage() {
                 key={preset.id}
                 type="button"
                 onClick={() => setDatePreset(preset.id as DatePreset)}
-                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${datePreset === preset.id
+                className={`min-h-11 px-3 py-1.5 rounded-xl sm:min-h-8 text-xs font-bold transition-all cursor-pointer ${datePreset === preset.id
                   ? 'bg-[#005BD3] text-white shadow-xs'
                   : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
                   }`}
@@ -2408,40 +2572,41 @@ export default function DashboardPage() {
 
           {/* Custom Date Selector Dropdowns */}
           {datePreset === 'custom' && (
-            <div className="flex items-center gap-2 bg-slate-50 px-2.5 py-1 rounded-xl border border-slate-200">
-              <Calendar className="w-3.5 h-3.5 text-slate-400" />
-              <input
-                type="date"
-                value={customStart}
-                onChange={(e) => setCustomStart(e.target.value)}
-                className="text-xs font-mono bg-white px-2 py-1 rounded-lg border border-slate-200 text-slate-800"
-              />
-              <span className="text-xs text-slate-400 font-semibold">to</span>
-              <input
-                type="date"
-                value={customEnd}
-                onChange={(e) => setCustomEnd(e.target.value)}
-                className="text-xs font-mono bg-white px-2 py-1 rounded-lg border border-slate-200 text-slate-800"
-              />
+            <div className="grid w-full min-w-0 gap-2 rounded-xl border border-slate-200 bg-slate-50 p-2.5 sm:w-auto sm:grid-cols-2">
+              <label className="block min-w-0 text-[11px] font-semibold text-slate-600">
+                Start date
+                <input
+                  type="date"
+                  value={customStart}
+                  onChange={(e) => setCustomStart(e.target.value)}
+                  className="mt-1 block min-h-11 w-full min-w-0 max-w-full rounded-lg border border-slate-200 bg-white px-2 py-1 font-mono text-base text-slate-800 sm:min-h-8 sm:text-xs"
+                />
+              </label>
+              <label className="block min-w-0 text-[11px] font-semibold text-slate-600">
+                End date
+                <input
+                  type="date"
+                  value={customEnd}
+                  onChange={(e) => setCustomEnd(e.target.value)}
+                  className="mt-1 block min-h-11 w-full min-w-0 max-w-full rounded-lg border border-slate-200 bg-white px-2 py-1 font-mono text-base text-slate-800 sm:min-h-8 sm:text-xs"
+                />
+              </label>
             </div>
           )}
         </div>
 
         {/* Multi-Dimensional Filter Bar (Branch, Shift, Cashier, Channel, Payment Method) */}
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 bg-slate-50/80 p-2.5 rounded-2xl border border-slate-200/80 text-xs">
+        <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-5 bg-slate-50/80 p-2.5 rounded-2xl border border-slate-200/80 text-xs">
           {/* 1. Branch Selector */}
-          <div>
-            <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">
+          <div className="min-w-0">
+            <label htmlFor="owner-filter-operating-branch" className="text-[10px] font-bold text-slate-500 uppercase block mb-1">
               Operating Branch
             </label>
             <select
+              id="owner-filter-operating-branch"
               value={selectedBranch}
-              onChange={(e) => {
-                const val = e.target.value;
-                setSelectedBranch(val);
-                setSelectedBranchId(val === 'ALL' ? null : val);
-              }}
-              className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-slate-800 font-medium focus:outline-none focus:border-blue-500"
+              onChange={(e) => selectDashboardBranch(e.target.value)}
+              className="w-full min-h-11 min-w-0 max-w-full px-2.5 py-1.5 rounded-xl text-base sm:min-h-9 sm:text-xs bg-white border border-slate-200 text-slate-800 font-medium focus:outline-none focus:border-blue-500"
             >
               <option value="ALL">All Branches (3)</option>
               <option value="00f4cdcb-7d1c-4026-b57a-6e66c33b0c54">Alawwa</option>
@@ -2451,14 +2616,15 @@ export default function DashboardPage() {
           </div>
 
           {/* 2. Shift Selector */}
-          <div>
-            <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">
+          <div className="min-w-0">
+            <label htmlFor="owner-filter-shift-sequence" className="text-[10px] font-bold text-slate-500 uppercase block mb-1">
               Shift Sequence
             </label>
             <select
+              id="owner-filter-shift-sequence"
               value={selectedShift}
               onChange={(e) => setSelectedShift(e.target.value)}
-              className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-slate-800 font-medium focus:outline-none focus:border-blue-500"
+              className="w-full min-h-11 min-w-0 max-w-full px-2.5 py-1.5 rounded-xl text-base sm:min-h-9 sm:text-xs bg-white border border-slate-200 text-slate-800 font-medium focus:outline-none focus:border-blue-500"
             >
               <option value="ALL">All Shifts</option>
               <option value="1">Morning (07:00 – 14:30)</option>
@@ -2468,14 +2634,15 @@ export default function DashboardPage() {
           </div>
 
           {/* 3. Cashier Selector */}
-          <div>
-            <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">
+          <div className="min-w-0">
+            <label htmlFor="owner-filter-staff-cashier" className="text-[10px] font-bold text-slate-500 uppercase block mb-1">
               Staff Cashier
             </label>
             <select
+              id="owner-filter-staff-cashier"
               value={selectedCashier}
               onChange={(e) => setSelectedCashier(e.target.value)}
-              className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-slate-800 font-medium focus:outline-none focus:border-blue-500 truncate"
+              className="w-full min-h-11 min-w-0 max-w-full px-2.5 py-1.5 rounded-xl text-base sm:min-h-9 sm:text-xs bg-white border border-slate-200 text-slate-800 font-medium focus:outline-none focus:border-blue-500 truncate"
             >
               <option value="ALL">All Cashiers</option>
               {cashierOptions.map((c) => (
@@ -2487,14 +2654,15 @@ export default function DashboardPage() {
           </div>
 
           {/* 4. Channel Selector (POS vs Special Stock) */}
-          <div>
-            <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">
+          <div className="min-w-0">
+            <label htmlFor="owner-filter-billing-channel" className="text-[10px] font-bold text-slate-500 uppercase block mb-1">
               Billing Channel
             </label>
             <select
+              id="owner-filter-billing-channel"
               value={selectedChannel}
               onChange={(e) => setSelectedChannel(e.target.value as any)}
-              className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-slate-800 font-medium focus:outline-none focus:border-blue-500"
+              className="w-full min-h-11 min-w-0 max-w-full px-2.5 py-1.5 rounded-xl text-base sm:min-h-9 sm:text-xs bg-white border border-slate-200 text-slate-800 font-medium focus:outline-none focus:border-blue-500"
             >
               <option value="ALL">All Sales (POS + Special)</option>
               <option value="POS">POS Catalog Only</option>
@@ -2503,14 +2671,15 @@ export default function DashboardPage() {
           </div>
 
           {/* 5. Payment Method Selector */}
-          <div>
-            <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">
+          <div className="min-w-0">
+            <label htmlFor="owner-filter-payment-method" className="text-[10px] font-bold text-slate-500 uppercase block mb-1">
               Payment Method
             </label>
             <select
+              id="owner-filter-payment-method"
               value={selectedMethod}
               onChange={(e) => setSelectedMethod(e.target.value)}
-              className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-slate-800 font-medium focus:outline-none focus:border-blue-500"
+              className="w-full min-h-11 min-w-0 max-w-full px-2.5 py-1.5 rounded-xl text-base sm:min-h-9 sm:text-xs bg-white border border-slate-200 text-slate-800 font-medium focus:outline-none focus:border-blue-500"
             >
               <option value="ALL">All Methods</option>
               <option value="CASH">Cash Payments</option>
@@ -2527,9 +2696,9 @@ export default function DashboardPage() {
         <div className="p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white shadow-xl border border-indigo-900/60 relative overflow-hidden">
           <div className="absolute top-0 right-0 w-96 h-96 bg-purple-500/10 rounded-full blur-3xl pointer-events-none" />
 
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 relative z-10">
+          <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4 relative z-10">
             {/* Left: Status & Identity */}
-            <div className="space-y-1.5">
+            <div className="min-w-0 space-y-1.5">
               <div className="flex items-center gap-2.5 flex-wrap">
                 <span className="text-xs font-mono font-bold tracking-wider text-purple-300 uppercase flex items-center gap-1.5">
                   <Layers className="w-3.5 h-3.5 text-purple-400" />
@@ -2571,7 +2740,7 @@ export default function DashboardPage() {
             </div>
 
             {/* Center: Live Sync Metrics Pill */}
-            <div className="flex items-center gap-3 text-xs bg-white/10 backdrop-blur-md px-3.5 py-2 rounded-xl border border-white/10 shrink-0">
+            <div className="flex min-w-0 flex-wrap items-center gap-3 text-xs bg-white/10 backdrop-blur-md px-3.5 py-2 rounded-xl border border-white/10 shrink-0">
               <div>
                 <span className="text-[10px] uppercase tracking-wider text-slate-400 block font-semibold">
                   Latest Synced Bill
@@ -2592,12 +2761,12 @@ export default function DashboardPage() {
             </div>
 
             {/* Right: Actions */}
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 xl:shrink-0">
               <button
                 type="button"
                 onClick={loadSyncStatus}
                 disabled={syncLoading}
-                className="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors border border-white/10 disabled:opacity-50 cursor-pointer"
+                className="min-h-11 px-3 py-2 rounded-xl bg-white/10 sm:min-h-9 hover:bg-white/20 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors border border-white/10 disabled:opacity-50 cursor-pointer"
                 title="Refresh Bridge Telemetry"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${syncLoading ? 'animate-spin' : ''}`} />
@@ -2608,7 +2777,7 @@ export default function DashboardPage() {
                 type="button"
                 onClick={handleToggleSync}
                 disabled={toggleLoading || !syncConfig}
-                className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-2 shadow-sm transition-all cursor-pointer ${syncConfig?.isEnabled
+                className={`min-h-11 px-3.5 py-2 rounded-xl sm:min-h-9 text-xs font-bold flex items-center gap-2 shadow-sm transition-all cursor-pointer ${syncConfig?.isEnabled
                   ? 'bg-rose-600/90 hover:bg-rose-600 text-white border border-rose-400/40 hover:shadow-rose-600/20'
                   : 'bg-emerald-600 hover:bg-emerald-500 text-white border border-emerald-400/40 hover:shadow-emerald-600/20'
                   } disabled:opacity-50`}
@@ -2792,7 +2961,7 @@ export default function DashboardPage() {
       ===================================================================== */}
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
         {/* Combined Sales & Profit Timeline (2 Cols) */}
-        <div className="xl:col-span-2 p-6 rounded-2xl bg-white border border-slate-200/80 shadow-sm flex flex-col justify-between">
+        <div className="xl:col-span-2 min-w-0 p-4 sm:p-6 rounded-2xl bg-white border border-slate-200/80 shadow-sm flex flex-col justify-between">
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-2">
             <div>
               <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
@@ -2815,7 +2984,7 @@ export default function DashboardPage() {
             </div>
           </div>
 
-          <div className="h-[290px] w-full mt-4">
+          <div className="h-[290px] w-full min-w-0 mt-4">
             {timelineData.length > 0 && timelineData.some((d) => d.sales > 0 || d.profit > 0 || d.count > 0) ? (
               <ResponsiveContainer width="100%" height="100%">
                 <AreaChart
@@ -2886,7 +3055,7 @@ export default function DashboardPage() {
         </div>
 
         {/* Channel Revenue Split Donut (1 Col) */}
-        <div className="p-6 rounded-2xl bg-white border border-slate-200/80 shadow-sm flex flex-col justify-between">
+        <div className="min-w-0 rounded-2xl p-4 sm:p-6 bg-white border border-slate-200/80 shadow-sm flex flex-col justify-between">
           <div>
             <div className="flex items-center justify-between mb-2">
               <div>
@@ -2932,7 +3101,7 @@ export default function DashboardPage() {
 
             <div className="space-y-2 mt-3">
               {channelDonutData.map((item) => (
-                <div key={item.name} className="flex items-center justify-between text-xs p-2 rounded-xl bg-slate-50 border border-slate-100">
+                <div key={item.name} className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs p-2 rounded-xl bg-slate-50 border border-slate-100">
                   <div className="flex items-center gap-2">
                     <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: item.color }} />
                     <span className="font-semibold text-slate-700">{item.name}</span>
@@ -2946,7 +3115,7 @@ export default function DashboardPage() {
             </div>
           </div>
 
-          <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500 font-mono">
+          <div className="mt-4 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 font-mono">
             <span>Combined Gross:</span>
             <span className="font-bold text-slate-900">{formatCurrency(combinedGross)}</span>
           </div>
@@ -2958,7 +3127,7 @@ export default function DashboardPage() {
       ===================================================================== */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* 1. Branch Revenue Comparison Bar Chart */}
-        <div className="p-6 rounded-2xl bg-white border border-slate-200/80 shadow-sm flex flex-col justify-between">
+        <div className="min-w-0 rounded-2xl p-4 sm:p-6 bg-white border border-slate-200/80 shadow-sm flex flex-col justify-between">
           <div>
             <div className="flex items-center justify-between mb-2">
               <div>
@@ -3027,7 +3196,7 @@ export default function DashboardPage() {
         </div>
 
         {/* 2. Payment Breakdown Donut Chart */}
-        <div className="p-6 rounded-2xl bg-white border border-slate-200/80 shadow-sm flex flex-col justify-between">
+        <div className="min-w-0 rounded-2xl p-4 sm:p-6 bg-white border border-slate-200/80 shadow-sm flex flex-col justify-between">
           <div>
             <div className="flex items-center justify-between mb-2">
               <div>
@@ -3172,7 +3341,7 @@ export default function DashboardPage() {
       ===================================================================== */}
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-pos-card overflow-hidden">
         {/* Hub Header & Tabs */}
-        <div className="p-4 border-b border-slate-200/80 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 bg-slate-50/50">
+        <div className="p-4 border-b border-slate-200/80 flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3 bg-slate-50/50">
           <div>
             <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
               <Layers className="w-4 h-4 text-purple-600" />
@@ -3183,7 +3352,7 @@ export default function DashboardPage() {
             </p>
           </div>
 
-          <div className="flex items-center gap-1.5 bg-slate-200/80 p-1 rounded-xl w-fit">
+          <div className="grid w-full min-w-0 grid-cols-2 gap-1.5 rounded-xl bg-slate-200/80 p-1 sm:flex sm:w-fit sm:flex-wrap xl:shrink-0">
             {[
               { id: 'BRANCH', label: 'Branch-Wise' },
               { id: 'SHIFT', label: 'Shift-Wise' },
@@ -3193,12 +3362,13 @@ export default function DashboardPage() {
               <button
                 key={tab.id}
                 type="button"
+                aria-pressed={activeBreakdownTab === tab.id}
                 onClick={() => {
                   startTabTransition(() => {
                     setActiveBreakdownTab(tab.id as any);
                   });
                 }}
-                className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-all cursor-pointer ${activeBreakdownTab === tab.id
+                className={`min-h-11 min-w-0 px-2 py-1.5 text-xs font-bold sm:min-h-9 sm:px-3 rounded-lg transition-all cursor-pointer ${activeBreakdownTab === tab.id
                   ? 'bg-white text-slate-900 shadow-2xs'
                   : 'text-slate-600 hover:text-slate-900'
                   } ${isTabPending ? 'opacity-70' : ''}`}
@@ -3211,7 +3381,7 @@ export default function DashboardPage() {
 
         {/* Tab 1: Branch-Wise Comparison */}
         {activeBreakdownTab === 'BRANCH' && (
-          <div className="overflow-x-auto">
+          <OwnerDashboardTable label="Branch comparison">
             <table className="w-full text-left text-xs">
               <thead className="bg-[#0F172A] text-white font-semibold border-b border-slate-800 uppercase tracking-wider text-[11px]">
                 <tr>
@@ -3276,12 +3446,12 @@ export default function DashboardPage() {
                 ))}
               </tbody>
             </table>
-          </div>
+          </OwnerDashboardTable>
         )}
 
         {/* Tab 2: Shift-Wise Breakdown */}
         {activeBreakdownTab === 'SHIFT' && (
-          <div className="overflow-x-auto">
+          <OwnerDashboardTable label="Shift comparison">
             <table className="w-full text-left text-xs">
               <thead className="bg-[#0F172A] text-white font-semibold border-b border-slate-800 uppercase tracking-wider text-[11px]">
                 <tr>
@@ -3341,12 +3511,12 @@ export default function DashboardPage() {
                 ))}
               </tbody>
             </table>
-          </div>
+          </OwnerDashboardTable>
         )}
 
         {/* Tab 3: Cashier-Wise Ranking */}
         {activeBreakdownTab === 'CASHIER' && (
-          <div className="overflow-x-auto">
+          <OwnerDashboardTable label="Cashier rankings">
             <table className="w-full text-left text-xs">
               <thead className="bg-[#0F172A] text-white font-semibold border-b border-slate-800 uppercase tracking-wider text-[11px]">
                 <tr>
@@ -3449,7 +3619,7 @@ export default function DashboardPage() {
                 )}
               </tbody>
             </table>
-          </div>
+          </OwnerDashboardTable>
         )}
 
         {/* Tab 4: Peak Hours & Categories */}
@@ -3516,7 +3686,7 @@ export default function DashboardPage() {
       ===================================================================== */}
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-pos-card overflow-hidden">
         {/* Section Header with Branch & Channel Selectors */}
-        <div className="p-4 border-b border-slate-200/80 flex flex-col md:flex-row md:items-center md:justify-between gap-3 bg-slate-50/50">
+        <div className="p-4 border-b border-slate-200/80 flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3 bg-slate-50/50">
           <div>
             <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
               <Boxes className="w-4 h-4 text-emerald-600" />
@@ -3527,12 +3697,12 @@ export default function DashboardPage() {
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="grid min-w-0 grid-cols-2 gap-2 xl:shrink-0">
             {/* Branch Selector for Inventory */}
             <select
               value={inventoryBranch}
               onChange={(e) => setInventoryBranch(e.target.value)}
-              className="px-2.5 py-1.5 text-xs rounded-xl bg-white border border-slate-200 text-slate-800 font-medium focus:outline-none focus:border-blue-500"
+              className="min-h-11 min-w-0 max-w-full px-2.5 py-1.5 text-xs rounded-xl sm:min-h-9 bg-white border border-slate-200 text-slate-800 font-medium focus:outline-none focus:border-blue-500"
             >
               <option value="ALL">All Branches</option>
               <option value="00f4cdcb-7d1c-4026-b57a-6e66c33b0c54">Alawwa</option>
@@ -3544,7 +3714,7 @@ export default function DashboardPage() {
             <select
               value={inventoryChannel}
               onChange={(e) => setInventoryChannel(e.target.value as any)}
-              className="px-2.5 py-1.5 text-xs rounded-xl bg-white border border-slate-200 text-slate-800 font-medium focus:outline-none focus:border-blue-500"
+              className="min-h-11 min-w-0 max-w-full px-2.5 py-1.5 text-xs rounded-xl sm:min-h-9 bg-white border border-slate-200 text-slate-800 font-medium focus:outline-none focus:border-blue-500"
             >
               <option value="ALL">All Items</option>
               <option value="POS">POS Catalog</option>
@@ -3554,9 +3724,9 @@ export default function DashboardPage() {
         </div>
 
         {/* 2 Parallel Cards: Fast Moving vs Slow Moving */}
-        <div className="p-6 grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div className="grid min-w-0 grid-cols-1 gap-5 p-4 sm:p-6 lg:grid-cols-2">
           {/* Side A: Top Fast-Moving Products (High Velocity) */}
-          <div className="space-y-3">
+          <div className="min-w-0 space-y-3">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div>
                 <h3 className="text-xs font-bold text-slate-900 flex items-center gap-1.5 uppercase tracking-wider">
@@ -3644,7 +3814,7 @@ export default function DashboardPage() {
           </div>
 
           {/* Side B: Slow-Moving & Dead Stock (Low/Zero Velocity) */}
-          <div className="space-y-3">
+          <div className="min-w-0 space-y-3">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div>
                 <h3 className="text-xs font-bold text-slate-900 flex items-center gap-1.5 uppercase tracking-wider">
@@ -3717,17 +3887,17 @@ export default function DashboardPage() {
       {/* =====================================================================
           PART 2: SEPARATE DRILL-DOWN MODAL ("TOGETHER ON SURFACE, SEPARATE INSIDE")
       ===================================================================== */}
-      {isSplitModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs animate-in fade-in duration-150">
-          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-5xl max-h-[90vh] flex flex-col overflow-hidden">
+      {isSplitModalOpen && createPortal(
+        <div className="fixed inset-0 z-[100] flex items-center justify-center px-2 pt-[max(0.5rem,env(safe-area-inset-top))] pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:p-4 bg-slate-950/60 backdrop-blur-xs animate-in fade-in duration-150">
+          <div role="dialog" aria-modal="true" aria-labelledby="owner-revenue-split-title" className="flex max-h-[90dvh] w-full min-w-0 max-w-5xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
             {/* Modal Header */}
-            <div className="px-6 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 bg-slate-50/80">
+            <div className="shrink-0 px-3 py-3 sm:px-6 sm:py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 bg-slate-50/80">
               <div className="flex items-center gap-2.5">
                 <div className="w-8 h-8 rounded-xl bg-purple-100 text-[#7052FF] flex items-center justify-center shrink-0">
                   <Layers className="w-4 h-4" />
                 </div>
                 <div>
-                  <h3 className="text-sm font-bold text-slate-900">
+                  <h3 id="owner-revenue-split-title" className="text-sm font-bold text-slate-900">
                     Combined & Separate Revenue Breakdown (POS Catalog vs. Special Stock)
                   </h3>
                   <p className="text-[11px] text-slate-500">
@@ -3735,24 +3905,26 @@ export default function DashboardPage() {
                   </p>
                 </div>
               </div>
-              <div className="flex items-center gap-3">
-                <div className="relative">
+              <div className="flex min-w-0 items-center gap-2">
+                <div className="relative min-w-0 flex-1">
                   <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
                   <input
                     type="text"
                     placeholder="Search split items..."
+                    aria-label="Search revenue split items"
                     value={splitModalSearch}
                     onChange={(e) => {
                       setSplitModalSearch(e.target.value);
                       setSplitModalLimit(25);
                     }}
-                    className="pl-8 pr-2.5 py-1 text-xs rounded-lg border border-slate-200 bg-white placeholder-slate-400 text-slate-800 focus:outline-none focus:border-purple-500 w-44"
+                    className="pl-8 pr-2.5 py-1 text-xs rounded-lg border border-slate-200 bg-white placeholder-slate-400 text-slate-800 focus:outline-none focus:border-purple-500 w-full min-w-0 sm:w-44"
                   />
                 </div>
                 <button
                   type="button"
                   onClick={() => setIsSplitModalOpen(false)}
-                  className="w-8 h-8 rounded-lg hover:bg-slate-200 text-slate-400 hover:text-slate-700 flex items-center justify-center cursor-pointer"
+                  aria-label="Close revenue breakdown"
+                  className="w-11 h-11 shrink-0 sm:h-8 sm:w-8 rounded-lg hover:bg-slate-200 text-slate-400 hover:text-slate-700 flex items-center justify-center cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -3760,7 +3932,7 @@ export default function DashboardPage() {
             </div>
 
             {/* Modal Content: 2-Column Side-by-Side Comparison */}
-            <div className="p-6 overflow-y-auto space-y-6 flex-1">
+            <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain p-3 sm:space-y-6 sm:p-6">
               {/* Summary Cards */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {/* Side A Summary: POS Catalog */}
@@ -3915,7 +4087,7 @@ export default function DashboardPage() {
             </div>
 
             {/* Modal Footer */}
-            <div className="px-6 py-3 border-t border-slate-100 flex items-center justify-between bg-slate-50">
+            <div className="shrink-0 gap-2 px-3 py-2 sm:px-6 sm:py-3 border-t border-slate-100 flex items-center justify-between bg-slate-50">
               <span className="text-xs text-slate-500 font-medium">
                 Combined Margin: <strong className="text-slate-800">{combinedMargin.toFixed(1)}%</strong>
               </span>
@@ -3928,21 +4100,22 @@ export default function DashboardPage() {
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* =====================================================================
           UPCOMING CHEQUE PAYMENTS (GRN) — POST-DATED CHEQUE RECONCILIATION
       ===================================================================== */}
-      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-pos-card overflow-hidden">
+      <div id="owner-supplier-cheques" tabIndex={-1} className="bg-white rounded-2xl border border-slate-200/80 shadow-pos-card overflow-hidden">
         {/* Card Header */}
-        <div className="p-4 sm:p-5 border-b border-slate-200/80 bg-slate-50/60 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div className="p-4 sm:p-5 border-b border-slate-200/80 bg-slate-50/60 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl bg-amber-100 text-amber-800 flex items-center justify-center shrink-0 shadow-xs border border-amber-200">
               <CreditCard className="w-5 h-5" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-base font-bold text-slate-900 tracking-tight">
                   Upcoming Cheque Payments (GRN)
                 </h2>
@@ -3956,19 +4129,19 @@ export default function DashboardPage() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => fetchPendingCheques()}
               disabled={isLoadingCheques}
-              className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer shadow-2xs disabled:opacity-50"
+              className="min-h-11 px-3 py-1.5 rounded-xl border border-slate-200 bg-white sm:min-h-9 hover:bg-slate-50 text-slate-700 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer shadow-2xs disabled:opacity-50"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isLoadingCheques ? 'animate-spin text-amber-600' : ''}`} />
               <span>Refresh Cheques</span>
             </button>
             <Link
               href="/dashboard/purchases"
-              className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold flex items-center gap-1 transition-colors shadow-2xs"
+              className="min-h-11 px-3 py-1.5 rounded-xl bg-slate-900 sm:min-h-9 hover:bg-slate-800 text-white text-xs font-semibold flex items-center gap-1 transition-colors shadow-2xs"
             >
               <span>+ New GRN</span>
             </Link>
@@ -4043,7 +4216,7 @@ export default function DashboardPage() {
             </p>
           </div>
         ) : (
-          <div className="overflow-x-auto">
+          <OwnerDashboardTable label="Upcoming cheque payments">
             <table className="w-full text-left text-xs border-collapse">
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase text-[10px] tracking-wider">
@@ -4136,7 +4309,7 @@ export default function DashboardPage() {
                 })}
               </tbody>
             </table>
-          </div>
+          </OwnerDashboardTable>
         )}
       </div>
 
@@ -4145,7 +4318,7 @@ export default function DashboardPage() {
       ===================================================================== */}
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
         {/* Quick Action Shortcuts (1 Col) */}
-        <div className="p-6 rounded-2xl bg-white border border-slate-200/80 shadow-pos-card space-y-4">
+        <div className="min-w-0 p-4 sm:p-6 rounded-2xl bg-white border border-slate-200/80 shadow-pos-card space-y-4">
           <div>
             <h2 className="text-sm font-bold text-slate-900">Quick Actions</h2>
             <p className="text-xs text-slate-500 mt-0.5">Common operational shortcuts</p>
@@ -4241,7 +4414,7 @@ export default function DashboardPage() {
         </div>
 
         {/* Live Recent Activity Feed (2 Cols) */}
-        <div className="xl:col-span-2 p-6 rounded-2xl bg-white border border-slate-200/80 shadow-pos-card flex flex-col justify-between">
+        <div className="xl:col-span-2 min-w-0 p-4 sm:p-6 rounded-2xl bg-white border border-slate-200/80 shadow-pos-card flex flex-col justify-between">
           <div>
             <div className="flex items-center justify-between mb-4">
               <div>
@@ -4254,13 +4427,13 @@ export default function DashboardPage() {
             <div className="divide-y divide-slate-100">
               {activity && activity.length > 0 ? (
                 activity.slice(0, 5).map((act) => (
-                  <div key={act.id} className="py-3 flex items-start justify-between gap-4">
-                    <div className="flex items-start gap-3">
+                  <div key={act.id} className="flex flex-wrap items-start justify-between gap-2 py-3 sm:flex-nowrap sm:gap-4">
+                    <div className="flex min-w-0 flex-1 items-start gap-3">
                       <div className="w-7 h-7 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-center shrink-0 mt-0.5 text-blue-600">
                         <Sparkles className="w-3.5 h-3.5" />
                       </div>
                       <div>
-                        <div className="text-xs font-semibold text-slate-800">
+                        <div className="break-words text-xs font-semibold text-slate-800">
                           {act.action.replace(/_/g, ' ')}
                         </div>
                         <div className="text-[11px] text-slate-500 mt-0.5">
@@ -4281,7 +4454,7 @@ export default function DashboardPage() {
                         </div>
                       </div>
                     </div>
-                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded-lg bg-slate-100 text-slate-600 border border-slate-200 shrink-0">
+                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded-lg bg-slate-100 text-slate-600 border border-slate-200 max-w-full break-all sm:max-w-36">
                       {act.entity}
                     </span>
                   </div>
@@ -4302,16 +4475,16 @@ export default function DashboardPage() {
       </div>
 
       {/* OWNER MASTER PIN OVERRIDE MODAL */}
-      {isPinModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-150">
-          <div className="bg-white rounded-3xl border border-slate-200 shadow-2xl w-full max-w-md p-6 animate-in zoom-in-95 duration-150">
+      {isPinModalOpen && createPortal(
+        <div className="fixed inset-0 z-[100] flex items-center justify-center px-3 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-150">
+          <div role="dialog" aria-modal="true" aria-labelledby="owner-pin-dialog-title" className="max-h-[90dvh] w-full min-w-0 max-w-md overflow-y-auto overscroll-contain rounded-3xl border border-slate-200 bg-white p-4 shadow-2xl sm:p-6 animate-in zoom-in-95 duration-150">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100 mb-4">
               <div className="flex items-center gap-2.5">
                 <span className="p-2 rounded-xl bg-amber-100 text-amber-800">
                   <KeyRound className="w-5 h-5" />
                 </span>
                 <div>
-                  <h3 className="text-sm font-bold text-slate-900">Branch Override Master PIN</h3>
+                  <h3 id="owner-pin-dialog-title" className="text-sm font-bold text-slate-900">Branch Override Master PIN</h3>
                   <p className="text-[11px] text-slate-500">Cross-branch terminal authorization code</p>
                 </div>
               </div>
@@ -4320,7 +4493,8 @@ export default function DashboardPage() {
                   setIsPinModalOpen(false);
                   setPinUpdateMessage(null);
                 }}
-                className="p-1 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 cursor-pointer"
+                aria-label="Close master PIN dialog"
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-slate-400 sm:h-8 sm:w-8 hover:text-slate-600 hover:bg-slate-100 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -4393,8 +4567,10 @@ export default function DashboardPage() {
               </form>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
+      <SpecialStockLowAlertBanner activeBranchId={selectedBranch} />
       <ExpiringStockWidget isOwner={true} />
     </MotionPageShell>
   );
