@@ -66,6 +66,79 @@ export default function MonthlyStocktakePage() {
   const [commitResult, setCommitResult] = useState<any | null>(null);
   const [showCommitModal, setShowCommitModal] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  const [expandedSessionId, setExpandedSessionId] = useState<string | null>(null);
+  const [expandedItems, setExpandedItems] = useState<any[]>([]);
+  const [loadingExpanded, setLoadingExpanded] = useState(false);
+
+  const handleToggleHistorySession = async (sessionRow: any) => {
+    if (expandedSessionId === sessionRow.id) {
+      setExpandedSessionId(null);
+      setExpandedItems([]);
+      return;
+    }
+    setExpandedSessionId(sessionRow.id);
+    setLoadingExpanded(true);
+    try {
+      const { data } = await supabase
+        .from('stocktake_items')
+        .select('*, products(sku, name)')
+        .eq('session_id', sessionRow.id)
+        .order('created_at', { ascending: true });
+      setExpandedItems(data || []);
+    } finally {
+      setLoadingExpanded(false);
+    }
+  };
+
+  const handleExportHistoryCsv = (sessionRow: any) => {
+    const branchName = branches.find((b) => b.id === sessionRow.branch_id)?.name || 'Branch';
+    const headers = [
+      'SKU',
+      'Product',
+      'Batch No',
+      'Expiry Date',
+      'System Qty',
+      'Counted Qty',
+      'Variance Qty',
+      'Variance Value (LKR)',
+      'Send to Expired',
+      'Notes',
+    ];
+    const csvRows = expandedItems.map((it: any) => {
+      const prod = Array.isArray(it.products) ? it.products[0] : it.products;
+      const sysQty = Number(it.system_qty || 0);
+      const cntQty = it.counted_qty !== null && it.counted_qty !== undefined ? Number(it.counted_qty) : sysQty;
+      const varQty = it.variance_qty !== null && it.variance_qty !== undefined ? Number(it.variance_qty) : cntQty - sysQty;
+      const varVal =
+        it.variance_value !== null && it.variance_value !== undefined
+          ? Number(it.variance_value)
+          : varQty * Number(it.cost_price || 0);
+      return [
+        prod?.sku || '',
+        `"${(prod?.name || '').replace(/"/g, '""')}"`,
+        it.batch_number || '',
+        it.expiry_date ? String(it.expiry_date).slice(0, 10) : '',
+        sysQty,
+        it.counted_qty ?? '',
+        varQty,
+        varVal.toFixed(2),
+        it.send_to_expired ? 'YES' : 'NO',
+        `"${(it.notes || '').replace(/"/g, '""')}"`,
+      ];
+    });
+    const csv = [
+      `Branch: ${branchName},Session: ${sessionRow.id.slice(0, 8)},Status: ${sessionRow.status},Committed: ${sessionRow.committed_at || sessionRow.created_at}`,
+      headers.join(','),
+      ...csvRows.map((r) => r.join(',')),
+    ].join('\r\n');
+    const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `stocktake-variance-${sessionRow.id.slice(0, 8)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
   const loadBranchesAndHistory = useCallback(async () => {
     const [{ data: bRows }, { data: wRows }, { data: histRows }] = await Promise.all([
@@ -604,37 +677,170 @@ export default function MonthlyStocktakePage() {
             <thead className="bg-slate-50 border-b border-slate-200 text-[10px] uppercase font-bold text-slate-600">
               <tr>
                 <th className="py-2.5 px-4">Session ID</th>
+                <th className="py-2.5 px-4">Branch</th>
                 <th className="py-2.5 px-4">Status</th>
                 <th className="py-2.5 px-4">Created</th>
+                <th className="py-2.5 px-4 text-right">Action</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {historySessions.length === 0 ? (
                 <tr>
-                  <td colSpan={3} className="py-8 text-center text-slate-400">
+                  <td colSpan={5} className="py-8 text-center text-slate-400">
                     No stocktake sessions recorded yet.
                   </td>
                 </tr>
               ) : (
-                historySessions.map((h) => (
-                  <tr key={h.id} className="hover:bg-slate-50">
-                    <td className="py-2.5 px-4 font-mono text-slate-700">{h.id.slice(0, 8)}</td>
-                    <td className="py-2.5 px-4">
-                      <span
-                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                          h.status === 'COMMITTED'
-                            ? 'bg-emerald-100 text-emerald-800'
-                            : 'bg-amber-100 text-amber-800'
-                        }`}
+                historySessions.map((h) => {
+                  const isExp = expandedSessionId === h.id;
+                  const bName = branches.find((b) => b.id === h.branch_id)?.name || 'Branch';
+                  const totalVarQty = expandedItems.reduce((s: number, it: any) => {
+                    const sys = Number(it.system_qty || 0);
+                    const cnt = it.counted_qty !== null && it.counted_qty !== undefined ? Number(it.counted_qty) : sys;
+                    return s + (it.variance_qty !== null && it.variance_qty !== undefined ? Number(it.variance_qty) : cnt - sys);
+                  }, 0);
+                  const totalVarVal = expandedItems.reduce((s: number, it: any) => {
+                    const sys = Number(it.system_qty || 0);
+                    const cnt = it.counted_qty !== null && it.counted_qty !== undefined ? Number(it.counted_qty) : sys;
+                    const vq = it.variance_qty !== null && it.variance_qty !== undefined ? Number(it.variance_qty) : cnt - sys;
+                    return s + (it.variance_value !== null && it.variance_value !== undefined ? Number(it.variance_value) : vq * Number(it.cost_price || 0));
+                  }, 0);
+                  return (
+                    <React.Fragment key={h.id}>
+                      <tr
+                        onClick={() => handleToggleHistorySession(h)}
+                        className="hover:bg-slate-50 cursor-pointer"
                       >
-                        {h.status}
-                      </span>
-                    </td>
-                    <td className="py-2.5 px-4 font-mono text-slate-500">
-                      {new Date(h.created_at).toLocaleString()}
-                    </td>
-                  </tr>
-                ))
+                        <td className="py-2.5 px-4 font-mono font-bold text-slate-700">{h.id.slice(0, 8)}</td>
+                        <td className="py-2.5 px-4 font-semibold text-slate-700">{bName}</td>
+                        <td className="py-2.5 px-4">
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                              h.status === 'COMMITTED'
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : 'bg-amber-100 text-amber-800'
+                            }`}
+                          >
+                            {h.status}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-4 font-mono text-slate-500">
+                          {new Date(h.created_at).toLocaleString()}
+                        </td>
+                        <td className="py-2.5 px-4 text-right">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleToggleHistorySession(h);
+                            }}
+                            className="px-2.5 py-1 rounded bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-[11px] font-bold cursor-pointer"
+                          >
+                            {isExp ? 'Hide Details' : 'View Details'}
+                          </button>
+                        </td>
+                      </tr>
+                      {isExp && (
+                        <tr className="bg-slate-50/70">
+                          <td colSpan={5} className="p-4 space-y-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="text-[11px] font-semibold text-slate-700">
+                                <span className="font-bold">{bName}</span> • Session{' '}
+                                <span className="font-mono">{h.id.slice(0, 8)}</span> • Total Variance:{' '}
+                                <span className="font-mono font-bold text-indigo-700">
+                                  {totalVarQty >= 0 ? '+' : ''}
+                                  {totalVarQty} units (LKR {totalVarVal.toLocaleString('en-LK', { minimumFractionDigits: 2 })})
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => handleExportHistoryCsv(h)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-white border border-slate-200 hover:bg-slate-100 text-[11px] font-bold cursor-pointer"
+                                >
+                                  <Download className="w-3 h-3" />
+                                  <span>Export CSV</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => window.print()}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-white border border-slate-200 hover:bg-slate-100 text-[11px] font-bold cursor-pointer"
+                                >
+                                  <Printer className="w-3 h-3" />
+                                  <span>Print Report</span>
+                                </button>
+                              </div>
+                            </div>
+                            {loadingExpanded ? (
+                              <div className="py-4 text-center text-slate-500">Loading variance items...</div>
+                            ) : (
+                              <div className="overflow-x-auto border border-slate-200 rounded-xl bg-white">
+                                <table className="w-full text-left text-[11px] border-collapse">
+                                  <thead className="bg-slate-100 text-[10px] uppercase font-bold text-slate-600">
+                                    <tr>
+                                      <th className="py-2 px-3">SKU / Product</th>
+                                      <th className="py-2 px-3">Batch No</th>
+                                      <th className="py-2 px-3">Expiry</th>
+                                      <th className="py-2 px-3 text-right">Sys Qty</th>
+                                      <th className="py-2 px-3 text-right">Counted</th>
+                                      <th className="py-2 px-3 text-right">Var Qty</th>
+                                      <th className="py-2 px-3 text-right">Var Value</th>
+                                      <th className="py-2 px-3 text-center">Expired</th>
+                                      <th className="py-2 px-3">Notes</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-slate-100">
+                                    {expandedItems.map((it: any) => {
+                                      const prod = Array.isArray(it.products) ? it.products[0] : it.products;
+                                      const sysQty = Number(it.system_qty || 0);
+                                      const cntQty =
+                                        it.counted_qty !== null && it.counted_qty !== undefined
+                                          ? Number(it.counted_qty)
+                                          : sysQty;
+                                      const varQty =
+                                        it.variance_qty !== null && it.variance_qty !== undefined
+                                          ? Number(it.variance_qty)
+                                          : cntQty - sysQty;
+                                      const varVal =
+                                        it.variance_value !== null && it.variance_value !== undefined
+                                          ? Number(it.variance_value)
+                                          : varQty * Number(it.cost_price || 0);
+                                      return (
+                                        <tr key={it.id}>
+                                          <td className="py-1.5 px-3 font-semibold">
+                                            {prod?.sku ? `${prod.sku} — ` : ''}
+                                            {prod?.name || 'Product'}
+                                          </td>
+                                          <td className="py-1.5 px-3 font-mono">{it.batch_number || '—'}</td>
+                                          <td className="py-1.5 px-3 font-mono">
+                                            {it.expiry_date ? String(it.expiry_date).slice(0, 10) : '—'}
+                                          </td>
+                                          <td className="py-1.5 px-3 text-right font-mono">{sysQty}</td>
+                                          <td className="py-1.5 px-3 text-right font-mono">{it.counted_qty ?? '—'}</td>
+                                          <td className="py-1.5 px-3 text-right font-mono font-bold text-indigo-700">
+                                            {varQty >= 0 ? '+' : ''}
+                                            {varQty}
+                                          </td>
+                                          <td className="py-1.5 px-3 text-right font-mono">
+                                            LKR {varVal.toFixed(2)}
+                                          </td>
+                                          <td className="py-1.5 px-3 text-center">
+                                            {it.send_to_expired ? 'YES' : '—'}
+                                          </td>
+                                          <td className="py-1.5 px-3 text-slate-500">{it.notes || '—'}</td>
+                                        </tr>
+                                      );
+                                    })}
+                                  </tbody>
+                                </table>
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
+                  );
+                })
               )}
             </tbody>
           </table>
