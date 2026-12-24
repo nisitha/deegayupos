@@ -14,13 +14,20 @@ import {
 } from 'lucide-react';
 import { supabase } from '../../../../../lib/supabase';
 
-const BRANCHES = [
-  { id: '00f4cdcb-7d1c-4026-b57a-6e66c33b0c54', name: 'Alawwa' },
-  { id: 'fa68e4a0-a515-44c8-a082-5b5590366658', name: 'Dambadeniya' },
-  { id: '197693d6-4247-48df-b614-6fcde9e34f7d', name: 'Giriulla' },
-];
-const BRANCH_IDS = BRANCHES.map((b) => b.id);
-const BRANCH_NAME_MAP: Record<string, string> = Object.fromEntries(BRANCHES.map((b) => [b.id, b.name]));
+const LEGACY_NAMES = new Set(['main branch', 'main store']);
+const LEGACY_CODES = new Set(['MAIN-01', 'BR-MAIN']);
+
+function isLegacyOrInactive(name?: string | null, code?: string | null, isActive?: boolean | null): boolean {
+  if (isActive === false) return true;
+  const n = (name || '').trim().toLowerCase();
+  const c = (code || '').trim().toUpperCase();
+  return LEGACY_NAMES.has(n) || LEGACY_CODES.has(c);
+}
+
+interface BranchOption {
+  id: string;
+  name: string;
+}
 
 const SPECIAL_SKUS = [
   'SKU-1805',
@@ -71,9 +78,7 @@ interface DayItemBreakdown {
 
 interface DaySummaryRow {
   date: string; // YYYY-MM-DD
-  Alawwa: number;
-  Dambadeniya: number;
-  Giriulla: number;
+  byBranch: Record<string, number>;
   total: number;
   units: number;
   items: DayItemBreakdown[];
@@ -81,6 +86,7 @@ interface DaySummaryRow {
 
 export default function SpecialStockSalesReportPage() {
   const today = useMemo(() => getColomboToday(), []);
+  const [branches, setBranches] = useState<BranchOption[]>([]);
   const [preset, setPreset] = useState<'today' | 'yesterday' | '7days' | 'month' | 'custom'>('7days');
   const [fromDate, setFromDate] = useState<string>(() => addDays(getColomboToday(), -6));
   const [toDate, setToDate] = useState<string>(() => getColomboToday());
@@ -110,7 +116,21 @@ export default function SpecialStockSalesReportPage() {
   const loadReport = useCallback(async () => {
     setLoading(true);
     try {
-      const targetBranchIds = branchFilter === 'ALL' ? BRANCH_IDS : [branchFilter];
+      const { data: branchRows } = await supabase
+        .from('branches')
+        .select('id, name, code, is_active')
+        .order('name');
+      const activeBranches: BranchOption[] = (branchRows || [])
+        .filter((b: any) => !isLegacyOrInactive(b.name, b.code, b.is_active))
+        .map((b: any) => ({ id: b.id, name: b.name }));
+      setBranches(activeBranches);
+
+      const branchIds = activeBranches.map((b) => b.id);
+      const targetBranchIds = branchFilter === 'ALL' ? branchIds : [branchFilter];
+      if (targetBranchIds.length === 0) {
+        setRows([]);
+        return;
+      }
       const { data: shifts } = await supabase
         .from('cashier_shifts')
         .select('id, shift_date, branch_id, modaka_total_amount, status, started_at')
@@ -162,9 +182,7 @@ export default function SpecialStockSalesReportPage() {
       for (const d of dateList) {
         dayMap.set(d, {
           date: d,
-          Alawwa: 0,
-          Dambadeniya: 0,
-          Giriulla: 0,
+          byBranch: {},
           total: 0,
           units: 0,
           items: [],
@@ -178,13 +196,12 @@ export default function SpecialStockSalesReportPage() {
         const row = dayMap.get(dStr);
         if (!row) continue;
 
-        const bName = BRANCH_NAME_MAP[s.branch_id] as 'Alawwa' | 'Dambadeniya' | 'Giriulla' | undefined;
         const amt =
           s.status === 'open' && liveOpenAmountByShift.has(s.id)
             ? Number(s.modaka_total_amount || 0) || liveOpenAmountByShift.get(s.id) || 0
             : Number(s.modaka_total_amount || 0);
 
-        if (bName) row[bName] += amt;
+        if (s.branch_id) row.byBranch[s.branch_id] = (row.byBranch[s.branch_id] || 0) + amt;
         row.total += amt;
 
         const shiftEntries = entriesByShift.get(s.id) || [];
@@ -224,31 +241,32 @@ export default function SpecialStockSalesReportPage() {
   }, [loadReport]);
 
   const subTotals = useMemo(() => {
-    return rows.reduce(
-      (acc, r) => ({
-        Alawwa: acc.Alawwa + r.Alawwa,
-        Dambadeniya: acc.Dambadeniya + r.Dambadeniya,
-        Giriulla: acc.Giriulla + r.Giriulla,
-        total: acc.total + r.total,
-        units: acc.units + r.units,
-      }),
-      { Alawwa: 0, Dambadeniya: 0, Giriulla: 0, total: 0, units: 0 }
-    );
-  }, [rows]);
+    const byBranch: Record<string, number> = {};
+    let total = 0;
+    let units = 0;
+    for (const r of rows) {
+      for (const b of branches) {
+        byBranch[b.id] = (byBranch[b.id] || 0) + (r.byBranch[b.id] || 0);
+      }
+      total += r.total;
+      units += r.units;
+    }
+    return { byBranch, total, units };
+  }, [rows, branches]);
 
   const handleExportCsv = () => {
     const headers =
       branchFilter === 'ALL'
-        ? ['Date', 'Alawwa (LKR)', 'Dambadeniya (LKR)', 'Giriulla (LKR)', 'Daily Total (LKR)']
+        ? ['Date', ...branches.map((b) => `${b.name} (LKR)`), 'Daily Total (LKR)']
         : ['Date', 'Units Sold', 'Special Stock Sales (LKR)'];
     const csvRows = rows.map((r) =>
       branchFilter === 'ALL'
-        ? [r.date.replace(/-/g, '/'), r.Alawwa, r.Dambadeniya, r.Giriulla, r.total]
+        ? [r.date.replace(/-/g, '/'), ...branches.map((b) => r.byBranch[b.id] || 0), r.total]
         : [r.date.replace(/-/g, '/'), r.units, r.total]
     );
     csvRows.push(
       branchFilter === 'ALL'
-        ? ['Sub Total', subTotals.Alawwa, subTotals.Dambadeniya, subTotals.Giriulla, subTotals.total]
+        ? ['Sub Total', ...branches.map((b) => subTotals.byBranch[b.id] || 0), subTotals.total]
         : ['Sub Total', subTotals.units, subTotals.total]
     );
     const csv = [headers.join(','), ...csvRows.map((r) => r.join(','))].join('\r\n');
@@ -392,7 +410,7 @@ export default function SpecialStockSalesReportPage() {
               className="bg-slate-800 border border-slate-700 text-slate-100 rounded-lg px-3 py-1.5 font-semibold focus:outline-none"
             >
               <option value="ALL">All Branches</option>
-              {BRANCHES.map((b) => (
+              {branches.map((b) => (
                 <option key={b.id} value={b.id}>
                   {b.name}
                 </option>
@@ -410,9 +428,9 @@ export default function SpecialStockSalesReportPage() {
                   <th className="py-3 px-4">Date</th>
                   {branchFilter === 'ALL' ? (
                     <>
-                      <th className="py-3 px-4 text-right">Alawwa (LKR)</th>
-                      <th className="py-3 px-4 text-right">Dambadeniya (LKR)</th>
-                      <th className="py-3 px-4 text-right">Giriulla (LKR)</th>
+                      {branches.map((b) => (
+                        <th key={b.id} className="py-3 px-4 text-right">{b.name} (LKR)</th>
+                      ))}
                       <th className="py-3 px-4 text-right">Daily Total (LKR)</th>
                     </>
                   ) : (
@@ -451,15 +469,11 @@ export default function SpecialStockSalesReportPage() {
                           </td>
                           {branchFilter === 'ALL' ? (
                             <>
-                              <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-300">
-                                {fmtLkr(r.Alawwa)}
-                              </td>
-                              <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-300">
-                                {fmtLkr(r.Dambadeniya)}
-                              </td>
-                              <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-300">
-                                {fmtLkr(r.Giriulla)}
-                              </td>
+                              {branches.map((b) => (
+                                <td key={b.id} className="py-3 px-4 text-right font-mono tabular-nums text-slate-300">
+                                  {fmtLkr(r.byBranch[b.id] || 0)}
+                                </td>
+                              ))}
                               <td className="py-3 px-4 text-right font-mono font-bold tabular-nums text-amber-400">
                                 {fmtLkr(r.total)}
                               </td>
@@ -510,15 +524,11 @@ export default function SpecialStockSalesReportPage() {
                   <td className="py-3.5 px-4 uppercase tracking-wider text-xs">Sub Total</td>
                   {branchFilter === 'ALL' ? (
                     <>
-                      <td className="py-3.5 px-4 text-right font-mono tabular-nums">
-                        {fmtLkr(subTotals.Alawwa)}
-                      </td>
-                      <td className="py-3.5 px-4 text-right font-mono tabular-nums">
-                        {fmtLkr(subTotals.Dambadeniya)}
-                      </td>
-                      <td className="py-3.5 px-4 text-right font-mono tabular-nums">
-                        {fmtLkr(subTotals.Giriulla)}
-                      </td>
+                      {branches.map((b) => (
+                        <td key={b.id} className="py-3.5 px-4 text-right font-mono tabular-nums">
+                          {fmtLkr(subTotals.byBranch[b.id] || 0)}
+                        </td>
+                      ))}
                       <td className="py-3.5 px-4 text-right font-mono tabular-nums text-emerald-400 text-sm">
                         {fmtLkr(subTotals.total)}
                       </td>

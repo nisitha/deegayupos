@@ -987,42 +987,61 @@ export default function PurchasesPage() {
         console.warn('GRN items insert note:', itemsErr.message);
       }
 
-      // 3. Increment stock_levels and update product cost/retail price
+      // 3. Create multi-batch row via RPC (syncs stock_levels automatically) and update product cost/retail price
       let updatedPriceCount = 0;
-      for (const item of grnItems) {
+      for (let idx = 0; idx < grnItems.length; idx++) {
+        const item = grnItems[idx]!;
+        const grnItemRow = itemsToInsert[idx]!;
         try {
-          const { data: existingStock } = await supabase
-            .from('stock_levels')
-            .select('id, quantity_on_hand')
-            .eq('warehouse_id', effectiveWarehouse)
-            .eq('product_id', item.productId)
-            .maybeSingle();
+          let batchSynced = false;
+          if (!itemsErr && grnItemRow.id) {
+            const { error: batchErr } = await supabase.rpc('create_batch_from_grn_item', {
+              p_grn_item_id: grnItemRow.id,
+              p_selling_price: Number(item.retailPrice ?? item.originalRetailPrice ?? 0) || null,
+              p_source_type: 'GRN',
+              p_notes: `Posted via ${newGrnNumber}`,
+            });
+            if (!batchErr) {
+              batchSynced = true;
+            } else {
+              console.warn('[GRN] create_batch_from_grn_item fallback:', batchErr.message);
+            }
+          }
 
-          const currentQty = Number(existingStock?.quantity_on_hand || 0);
-          const newOnHand = currentQty + Number(item.receivedQuantity);
-          if (existingStock) {
-            await supabase
+          if (!batchSynced) {
+            const { data: existingStock } = await supabase
               .from('stock_levels')
-              .update({
-                quantity_on_hand: newOnHand,
-                updated_at: new Date().toISOString(),
-              })
-              .eq('id', existingStock.id);
-          } else {
-            await supabase.from('stock_levels').upsert(
-              {
-                id: crypto.randomUUID(),
-                tenant_id: '0fef1423-5d89-4147-8af8-17c7e641c88a',
-                branch_id: effectiveBranch,
-                warehouse_id: effectiveWarehouse,
-                product_id: item.productId,
-                quantity_on_hand: newOnHand,
-                quantity_reserved: 0,
-                reorder_point: 5,
-                updated_at: new Date().toISOString(),
-              },
-              { onConflict: 'warehouse_id,product_id' }
-            );
+              .select('id, quantity_on_hand')
+              .eq('warehouse_id', effectiveWarehouse)
+              .eq('product_id', item.productId)
+              .maybeSingle();
+
+            const currentQty = Number(existingStock?.quantity_on_hand || 0);
+            const newOnHand = currentQty + Number(item.receivedQuantity);
+            if (existingStock) {
+              await supabase
+                .from('stock_levels')
+                .update({
+                  quantity_on_hand: newOnHand,
+                  updated_at: new Date().toISOString(),
+                })
+                .eq('id', existingStock.id);
+            } else {
+              await supabase.from('stock_levels').upsert(
+                {
+                  id: crypto.randomUUID(),
+                  tenant_id: '0fef1423-5d89-4147-8af8-17c7e641c88a',
+                  branch_id: effectiveBranch,
+                  warehouse_id: effectiveWarehouse,
+                  product_id: item.productId,
+                  quantity_on_hand: newOnHand,
+                  quantity_reserved: 0,
+                  reorder_point: 5,
+                  updated_at: new Date().toISOString(),
+                },
+                { onConflict: 'warehouse_id,product_id' }
+              );
+            }
           }
 
           // Update product prices
@@ -1099,8 +1118,8 @@ export default function PurchasesPage() {
       setFeedback({
         type: 'success',
         text: `GRN ${newGrnNumber} posted successfully! Stock levels updated in ${BRANCH_NAMES[effectiveBranch] || 'Branch'}.${updatedPriceCount > 0
-            ? ` ${updatedPriceCount} product price${updatedPriceCount === 1 ? '' : 's'} updated.`
-            : ''
+          ? ` ${updatedPriceCount} product price${updatedPriceCount === 1 ? '' : 's'} updated.`
+          : ''
           }`,
       });
       // Direct local stock update for instantaneous reactivity
@@ -1143,8 +1162,8 @@ export default function PurchasesPage() {
       {feedback && (
         <div
           className={`fixed top-8 left-1/2 -translate-x-1/2 z-50 text-xs font-semibold px-4 py-2.5 rounded-xl shadow-2xl flex items-center gap-2 animate-in fade-in slide-in-from-top-2 duration-150 ${feedback.type === 'success'
-              ? 'bg-slate-900 text-white border border-slate-700'
-              : 'bg-rose-900 text-white border border-rose-700'
+            ? 'bg-slate-900 text-white border border-slate-700'
+            : 'bg-rose-900 text-white border border-rose-700'
             }`}
         >
           {feedback.type === 'success' ? (
@@ -1308,8 +1327,8 @@ export default function PurchasesPage() {
             type="button"
             onClick={() => setActiveTab('GRN')}
             className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-all ${activeTab === 'GRN'
-                ? 'bg-white text-slate-900 shadow-2xs'
-                : 'text-slate-600 hover:text-slate-900'
+              ? 'bg-white text-slate-900 shadow-2xs'
+              : 'text-slate-600 hover:text-slate-900'
               }`}
           >
             Goods Received Notes ({filteredGrns.length})
@@ -1318,8 +1337,8 @@ export default function PurchasesPage() {
             type="button"
             onClick={() => setActiveTab('PO')}
             className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-all ${activeTab === 'PO'
-                ? 'bg-white text-slate-900 shadow-2xs'
-                : 'text-slate-600 hover:text-slate-900'
+              ? 'bg-white text-slate-900 shadow-2xs'
+              : 'text-slate-600 hover:text-slate-900'
               }`}
           >
             Purchase Orders ({pos.length})
@@ -2050,8 +2069,8 @@ export default function PurchasesPage() {
                       type="button"
                       onClick={() => setGrnPaymentMethod('CASH')}
                       className={`px-3 py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer flex items-center justify-center gap-1.5 ${grnPaymentMethod === 'CASH'
-                          ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
-                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
                         }`}
                     >
                       <Banknote className="w-3.5 h-3.5" />
@@ -2061,8 +2080,8 @@ export default function PurchasesPage() {
                       type="button"
                       onClick={() => setGrnPaymentMethod('CHEQUE')}
                       className={`px-3 py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer flex items-center justify-center gap-1.5 ${grnPaymentMethod === 'CHEQUE'
-                          ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
-                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                        ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
                         }`}
                     >
                       <CreditCard className="w-3.5 h-3.5" />
@@ -2072,8 +2091,8 @@ export default function PurchasesPage() {
                       type="button"
                       onClick={() => setGrnPaymentMethod('CREDIT')}
                       className={`px-3 py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer flex items-center justify-center gap-1.5 ${grnPaymentMethod === 'CREDIT'
-                          ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
-                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                        ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
                         }`}
                     >
                       <span>Credit</span>
@@ -2082,8 +2101,8 @@ export default function PurchasesPage() {
                       type="button"
                       onClick={() => setGrnPaymentMethod('BANK_TRANSFER')}
                       className={`px-3 py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer flex items-center justify-center gap-1.5 ${grnPaymentMethod === 'BANK_TRANSFER'
-                          ? 'bg-purple-600 text-white border-purple-600 shadow-xs'
-                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                        ? 'bg-purple-600 text-white border-purple-600 shadow-xs'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
                         }`}
                     >
                       <span>Bank Transfer</span>
@@ -2215,10 +2234,10 @@ export default function PurchasesPage() {
                                   )}
                                   <span
                                     className={`px-1.5 py-0.5 rounded-md font-semibold text-[10px] ${stock > 5
-                                        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                                        : stock > 0
-                                          ? 'bg-amber-50 text-amber-700 border border-amber-200'
-                                          : 'bg-rose-50 text-rose-700 border border-rose-200'
+                                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                      : stock > 0
+                                        ? 'bg-amber-50 text-amber-700 border border-amber-200'
+                                        : 'bg-rose-50 text-rose-700 border border-rose-200'
                                       }`}
                                   >
                                     {effectiveBranchName}: {stock} in stock
@@ -2278,10 +2297,10 @@ export default function PurchasesPage() {
                           <div className="flex items-center gap-2">
                             <span
                               className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold border ${currentStock > 5
-                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-300'
-                                  : currentStock > 0
-                                    ? 'bg-amber-50 text-amber-700 border-amber-300'
-                                    : 'bg-rose-50 text-rose-700 border-rose-300'
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-300'
+                                : currentStock > 0
+                                  ? 'bg-amber-50 text-amber-700 border-amber-300'
+                                  : 'bg-rose-50 text-rose-700 border-rose-300'
                                 }`}
                             >
                               <Package className="w-3.5 h-3.5" />
@@ -2434,10 +2453,10 @@ export default function PurchasesPage() {
                             <div className="text-right shrink-0 px-1">
                               <div
                                 className={`text-[11px] font-bold ${itemStock > 5
-                                    ? 'text-emerald-700'
-                                    : itemStock > 0
-                                      ? 'text-amber-700'
-                                      : 'text-rose-600'
+                                  ? 'text-emerald-700'
+                                  : itemStock > 0
+                                    ? 'text-amber-700'
+                                    : 'text-rose-600'
                                   }`}
                               >
                                 Current: {itemStock}
@@ -2510,8 +2529,8 @@ export default function PurchasesPage() {
 
                             <label
                               className={`flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 border ${isBelowCost
-                                  ? 'bg-amber-50 border-amber-300'
-                                  : 'bg-yellow-50/60 border-yellow-200'
+                                ? 'bg-amber-50 border-amber-300'
+                                : 'bg-yellow-50/60 border-yellow-200'
                                 }`}
                             >
                               <span className="text-[11px] font-semibold text-slate-700 whitespace-nowrap">
@@ -2534,8 +2553,8 @@ export default function PurchasesPage() {
                                   );
                                 }}
                                 className={`w-24 px-2 py-1 text-xs rounded-md border font-mono font-bold text-right focus:outline-none focus:ring-2 ${isBelowCost
-                                    ? 'bg-amber-50 border-amber-400 text-amber-800 focus:border-amber-500 focus:ring-amber-200'
-                                    : 'bg-yellow-50 border-yellow-300 text-emerald-700 focus:border-amber-500 focus:ring-amber-200'
+                                  ? 'bg-amber-50 border-amber-400 text-amber-800 focus:border-amber-500 focus:ring-amber-200'
+                                  : 'bg-yellow-50 border-yellow-300 text-emerald-700 focus:border-amber-500 focus:ring-amber-200'
                                   }`}
                               />
                             </label>

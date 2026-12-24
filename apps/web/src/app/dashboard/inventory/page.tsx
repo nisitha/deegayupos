@@ -31,6 +31,7 @@ import {
   BarChart3,
 } from 'lucide-react';
 import { useTenantBranch } from '../../../context/tenant-branch-context';
+import { ProductBatchesModal } from '../../../components/inventory/product-batches-modal';
 import { supabase } from '../../../lib/supabase';
 import { useRealtimePosSync } from '../../../hooks/use-realtime-pos-sync';
 import {
@@ -139,7 +140,8 @@ function formatUnits(qty: number, unit?: string): string {
 }
 
 export default function BranchInventoryAnalyticsPage() {
-  const { tenant } = useTenantBranch();
+  const { tenant, isOwner } = useTenantBranch();
+  const [batchModalItem, setBatchModalItem] = useState<InventoryItem | null>(null);
 
   // State: Data loading
   const [loading, setLoading] = useState(true);
@@ -1913,15 +1915,25 @@ export default function BranchInventoryAnalyticsPage() {
                           </td>
                         )}
 
-                        {/* Inline Pro Adjustment Action */}
+                        {/* Inline Pro Adjustment & Batches Actions */}
                         <td className="px-4 py-3.5 text-right" role="cell" data-phone-field="Actions">
-                          <button
-                            onClick={() => handleOpenAdjustment(item, item.branchId)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 bg-slate-100 hover:bg-indigo-50 hover:text-indigo-600 active:bg-indigo-100 text-slate-700 rounded text-xs font-semibold transition cursor-pointer"
-                          >
-                            <Edit2 className="w-3 h-3" />
-                            <span>Adjust</span>
-                          </button>
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setBatchModalItem(item)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded text-xs font-semibold transition cursor-pointer"
+                            >
+                              <Layers className="w-3 h-3" />
+                              <span>Batches</span>
+                            </button>
+                            <button
+                              onClick={() => handleOpenAdjustment(item, item.branchId)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 bg-slate-100 hover:bg-indigo-50 hover:text-indigo-600 active:bg-indigo-100 text-slate-700 rounded text-xs font-semibold transition cursor-pointer"
+                            >
+                              <Edit2 className="w-3 h-3" />
+                              <span>Adjust</span>
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     );
@@ -2157,6 +2169,20 @@ export default function BranchInventoryAnalyticsPage() {
             </div>
           </div>
         </div>
+      )}
+
+      {batchModalItem && (
+        <ProductBatchesModal
+          isOpen={Boolean(batchModalItem)}
+          onClose={() => setBatchModalItem(null)}
+          productId={batchModalItem.id}
+          productName={batchModalItem.name}
+          productSku={batchModalItem.sku}
+          warehouseId={batchModalItem.warehouseId}
+          branchName={batchModalItem.branchName}
+          isOwner={Boolean(isOwner)}
+          onBatchUpdated={() => loadInventoryData(true)}
+        />
       )}
     </MotionPageShell>
   );

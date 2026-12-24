@@ -1253,10 +1253,56 @@ export const posApi = {
     }));
 
     if (saleItemsToInsert.length > 0) {
-      const { error: itemsErr } = await supabase.from('sale_items').insert(saleItemsToInsert);
+      const { data: insertedItems, error: itemsErr } = await supabase
+        .from('sale_items')
+        .insert(saleItemsToInsert)
+        .select('id, product_id, quantity, unit_price');
       if (itemsErr) {
         console.error('[posApi.checkout] Supabase sale_items insert error:', itemsErr);
         throw new Error(`Sale created (${invoiceNumber}), but failed to save line items: ${itemsErr.message}`);
+      }
+
+      // Phase 3B: FEFO multi-batch deduction (non-blocking — unbatched items fall back cleanly)
+      try {
+        const branchIdForWh = data.branchId || null;
+        let whIdForSale: string | null = (data as any).warehouseId || null;
+        if (!whIdForSale && branchIdForWh) {
+          const { data: whRow } = await supabase
+            .from('warehouses')
+            .select('id')
+            .eq('branch_id', branchIdForWh)
+            .eq('is_active', true)
+            .limit(1)
+            .maybeSingle();
+          whIdForSale = whRow?.id || null;
+        }
+        if (whIdForSale && insertedItems && insertedItems.length > 0) {
+          for (let idx = 0; idx < insertedItems.length; idx++) {
+            const si = insertedItems[idx]!;
+            const orig = (data.items || [])[idx] as any;
+            const stockSourceProductId = orig?.stockSourceProductId || si.product_id;
+            const conversion = Number(orig?.stockConversionFactor || 1);
+            const baseUnits = Number(si.quantity || 1) * (conversion > 0 ? conversion : 1);
+            const { data: fefoRes, error: fefoErr } = await supabase.rpc('fefo_deduct_batches', {
+              p_warehouse_id: whIdForSale,
+              p_product_id: stockSourceProductId,
+              p_qty: baseUnits,
+              p_sale_item_id: si.id,
+              p_preferred_batch_id: orig?.preferredBatchId || null,
+              p_unit_price: Number(si.unit_price || 0),
+              p_reference: invoiceNumber,
+            });
+            if (fefoErr) {
+              console.warn('[posApi.checkout] fefo_deduct_batches warning:', fefoErr.message);
+            } else if (fefoRes?.has_batches && Number(fefoRes?.unbatched_remainder || 0) > 0) {
+              console.warn(
+                `[posApi.checkout] FEFO batch shortfall for ${orig?.productName || si.product_id}: unbatched_remainder=${fefoRes.unbatched_remainder}`
+              );
+            }
+          }
+        }
+      } catch (batchErr: any) {
+        console.warn('[posApi.checkout] FEFO deduction skipped:', batchErr?.message || batchErr);
       }
     }
 

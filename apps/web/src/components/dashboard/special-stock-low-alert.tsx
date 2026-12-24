@@ -5,11 +5,15 @@ import Link from 'next/link';
 import { AlertTriangle, ArrowUpRight, RefreshCw } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
 
-const ACTIVE_WAREHOUSES = [
-  { id: '42f1fe9d-7e44-48eb-8eb0-10a6439b5619', branchId: '00f4cdcb-7d1c-4026-b57a-6e66c33b0c54', branchName: 'Alawwa' },
-  { id: '6e8904dd-b753-434e-a22d-2d8e428f0a02', branchId: 'fa68e4a0-a515-44c8-a082-5b5590366658', branchName: 'Dambadeniya' },
-  { id: '5f0f4a53-75d7-411e-be5c-337ff170da50', branchId: '197693d6-4247-48df-b614-6fcde9e34f7d', branchName: 'Giriulla' },
-];
+const LEGACY_NAMES = new Set(['main branch', 'main store']);
+const LEGACY_CODES = new Set(['MAIN-01', 'BR-MAIN']);
+
+function isLegacyOrInactive(name?: string | null, code?: string | null, isActive?: boolean | null): boolean {
+  if (isActive === false) return true;
+  const n = (name || '').trim().toLowerCase();
+  const c = (code || '').trim().toUpperCase();
+  return LEGACY_NAMES.has(n) || LEGACY_CODES.has(c);
+}
 
 const SPECIAL_SKUS = [
   'SKU-1805',
@@ -36,10 +40,30 @@ export function SpecialStockLowAlertBanner({ activeBranchId }: { activeBranchId?
   const loadAlerts = async () => {
     setLoading(true);
     try {
+      const [{ data: branchRows }, { data: whRows }] = await Promise.all([
+        supabase.from('branches').select('id, name, code, is_active'),
+        supabase.from('warehouses').select('id, branch_id, name, code, is_active'),
+      ]);
+
+      const activeBranches = new Map<string, string>();
+      for (const b of branchRows || []) {
+        if (!isLegacyOrInactive(b.name, b.code, b.is_active)) {
+          activeBranches.set(b.id, b.name);
+        }
+      }
+
+      const activeWarehouses = (whRows || [])
+        .filter((w: any) => !isLegacyOrInactive(w.name, w.code, w.is_active) && w.branch_id && activeBranches.has(w.branch_id))
+        .map((w: any) => ({
+          id: w.id,
+          branchId: w.branch_id,
+          branchName: activeBranches.get(w.branch_id) || w.name || 'Branch',
+        }));
+
       const targetWarehouses =
         activeBranchId && activeBranchId !== 'ALL'
-          ? ACTIVE_WAREHOUSES.filter((w) => w.branchId === activeBranchId)
-          : ACTIVE_WAREHOUSES;
+          ? activeWarehouses.filter((w) => w.branchId === activeBranchId)
+          : activeWarehouses;
 
       if (targetWarehouses.length === 0) {
         setAlerts([]);
