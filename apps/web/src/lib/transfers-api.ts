@@ -1129,16 +1129,19 @@ async function executeDeductionFromSource(
         })
         .eq('id', primaryRow.id);
     } else {
-      await supabase.from('stock_levels').insert({
-        tenant_id: DEFAULT_TENANT_ID,
-        warehouse_id: sourceWarehouseId,
-        branch_id: fromBranchId || null,
-        product_id: item.product_id,
-        quantity_on_hand: 0,
-        quantity_reserved: 0,
-        reorder_point: 5,
-        updated_at: nowIso,
-      });
+      await supabase.from('stock_levels').upsert(
+        {
+          tenant_id: DEFAULT_TENANT_ID,
+          warehouse_id: sourceWarehouseId,
+          branch_id: fromBranchId || null,
+          product_id: item.product_id,
+          quantity_on_hand: 0,
+          quantity_reserved: 0,
+          reorder_point: 5,
+          updated_at: nowIso,
+        },
+        { onConflict: 'warehouse_id,product_id' }
+      );
     }
 
     // 2. If special item and sending branch has active shift, sync shift_modaka_entries
@@ -1210,16 +1213,19 @@ async function executeAdditionToTarget(
         })
         .eq('id', primaryRow.id);
     } else {
-      await supabase.from('stock_levels').insert({
-        tenant_id: DEFAULT_TENANT_ID,
-        warehouse_id: targetWarehouseId,
-        branch_id: toBranchId || null,
-        product_id: item.product_id,
-        quantity_on_hand: qty,
-        quantity_reserved: 0,
-        reorder_point: 5,
-        updated_at: nowIso,
-      });
+      await supabase.from('stock_levels').upsert(
+        {
+          tenant_id: DEFAULT_TENANT_ID,
+          warehouse_id: targetWarehouseId,
+          branch_id: toBranchId || null,
+          product_id: item.product_id,
+          quantity_on_hand: qty,
+          quantity_reserved: 0,
+          reorder_point: 5,
+          updated_at: nowIso,
+        },
+        { onConflict: 'warehouse_id,product_id' }
+      );
     }
 
     // 2. If special item and receiving branch has active shift, sync shift_modaka_entries

@@ -735,7 +735,12 @@ export default function PurchasesPage() {
         reorder_point: 5,
       }));
 
-      const { error: stockErr } = await supabase.from('stock_levels').insert(initialStockRows);
+      const { error: stockErr } = await supabase
+        .from('stock_levels')
+        .upsert(
+          initialStockRows.map((row) => ({ ...row, updated_at: new Date().toISOString() })),
+          { onConflict: 'warehouse_id,product_id' }
+        );
       if (stockErr) {
         console.warn('Initial stock levels insertion warning:', stockErr.message);
       }
@@ -986,11 +991,10 @@ export default function PurchasesPage() {
 
       setFeedback({
         type: 'success',
-        text: `GRN ${newGrnNumber} posted successfully! Stock levels updated in ${BRANCH_NAMES[effectiveBranch] || 'Branch'}.${
-          updatedPriceCount > 0
+        text: `GRN ${newGrnNumber} posted successfully! Stock levels updated in ${BRANCH_NAMES[effectiveBranch] || 'Branch'}.${updatedPriceCount > 0
             ? ` ${updatedPriceCount} product price${updatedPriceCount === 1 ? '' : 's'} updated.`
             : ''
-        }`,
+          }`,
       });
       // Direct local stock update for instantaneous reactivity
       setBranchStockMap((prev) => {
@@ -1031,11 +1035,10 @@ export default function PurchasesPage() {
       {/* Toast Notification */}
       {feedback && (
         <div
-          className={`fixed top-8 left-1/2 -translate-x-1/2 z-50 text-xs font-semibold px-4 py-2.5 rounded-xl shadow-2xl flex items-center gap-2 animate-in fade-in slide-in-from-top-2 duration-150 ${
-            feedback.type === 'success'
+          className={`fixed top-8 left-1/2 -translate-x-1/2 z-50 text-xs font-semibold px-4 py-2.5 rounded-xl shadow-2xl flex items-center gap-2 animate-in fade-in slide-in-from-top-2 duration-150 ${feedback.type === 'success'
               ? 'bg-slate-900 text-white border border-slate-700'
               : 'bg-rose-900 text-white border border-rose-700'
-          }`}
+            }`}
         >
           {feedback.type === 'success' ? (
             <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
@@ -1197,22 +1200,20 @@ export default function PurchasesPage() {
           <button
             type="button"
             onClick={() => setActiveTab('GRN')}
-            className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-all ${
-              activeTab === 'GRN'
+            className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-all ${activeTab === 'GRN'
                 ? 'bg-white text-slate-900 shadow-2xs'
                 : 'text-slate-600 hover:text-slate-900'
-            }`}
+              }`}
           >
             Goods Received Notes ({filteredGrns.length})
           </button>
           <button
             type="button"
             onClick={() => setActiveTab('PO')}
-            className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-all ${
-              activeTab === 'PO'
+            className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-all ${activeTab === 'PO'
                 ? 'bg-white text-slate-900 shadow-2xs'
                 : 'text-slate-600 hover:text-slate-900'
-            }`}
+              }`}
           >
             Purchase Orders ({pos.length})
           </button>
@@ -1306,113 +1307,112 @@ export default function PurchasesPage() {
             <div className="min-w-0 border border-slate-200/80 rounded-2xl overflow-hidden shadow-2xs bg-white">
               <p className="border-b border-slate-100 p-2 text-[11px] text-slate-600 lg:hidden">Swipe to see more columns.</p>
               <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="Goods received notes table">
-              <table className="deegayu-card-list w-full min-w-[700px] text-left border-separate border-spacing-0 text-xs" role="table">
-                <thead role="rowgroup">
-                  <tr className="bg-[#0F172A] border-b border-slate-800 text-white font-semibold text-[11px] uppercase tracking-wider" role="row">
-                    <th className="py-3 px-4" role="columnheader">GRN Number</th>
-                    <th className="py-3 px-4" role="columnheader">Branch</th>
-                    <th className="py-3 px-4" role="columnheader">Supplier</th>
-                    <th className="py-3 px-4" role="columnheader">Payment Method</th>
-                    <th className="py-3 px-4" role="columnheader">Invoice Ref</th>
-                    <th className="py-3 px-4" role="columnheader">Received Date</th>
-                    {isOwner ? (
-                      <th className="py-3 px-4 text-right" role="columnheader">Total Cost</th>
-                    ) : (
-                      <th className="py-3 px-4 text-center" role="columnheader">Items Received</th>
-                    )}
-                    <th className="py-3 px-4 text-center" role="columnheader">Status</th>
-                    <th className="sticky right-0 bg-[#0F172A] lg:static py-3 px-2 sm:px-4 text-center" role="columnheader">Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100" role="rowgroup">
-                  {paginatedGrns.map((g) => (
-                    <tr key={g.id} className="hover:bg-slate-50/70 transition-colors" data-phone-record="" role="row">
-                      <td className="py-3.5 px-4 font-mono font-bold text-slate-900" data-phone-field="" role="cell">
-                        {g.grnNumber}
-                      </td>
-                      <td className="py-3.5 px-4" data-phone-field="Branch" role="cell">
-                        <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold bg-slate-100 text-slate-700">
-                          {BRANCH_NAMES[g.branchId] || 'Branch'}
-                        </span>
-                      </td>
-                      <td className="py-3.5 px-4 font-semibold text-slate-800" data-phone-field="Supplier" role="cell">
-                        {g.supplierName}
-                      </td>
-                      <td className="py-3.5 px-4" data-phone-field="Payment" role="cell">
-                        {g.paymentMethod === 'CHEQUE' ? (
-                          <div className="flex flex-col gap-1 items-start">
-                            <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-md bg-amber-50 text-amber-900 border border-amber-300 font-mono">
-                              <CreditCard className="w-3 h-3 text-amber-600" />
-                              <span>#{g.chequeNumber || '—'}</span>
-                            </span>
-                            <div className="flex items-center gap-1.5 text-[10px] text-slate-500 font-mono">
-                              <span>Due: {g.chequeDate ? new Date(g.chequeDate).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' }) : '—'}</span>
-                              <span className={`px-1.5 py-0.2 rounded font-bold uppercase text-[9px] ${
-                                g.chequeStatus === 'CLEARED' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
-                              }`}>
-                                {g.chequeStatus || 'PENDING'}
-                              </span>
-                            </div>
-                          </div>
-                        ) : g.paymentMethod === 'CREDIT' ? (
-                          <span className="inline-flex items-center text-[11px] font-semibold px-2 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200">
-                            Credit
-                          </span>
-                        ) : g.paymentMethod === 'BANK_TRANSFER' ? (
-                          <span className="inline-flex items-center text-[11px] font-semibold px-2 py-0.5 rounded bg-purple-50 text-purple-700 border border-purple-200">
-                            Bank Transfer
-                          </span>
-                        ) : (
-                          <div className="flex flex-col gap-0.5 items-start">
-                            <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200">
-                              <Banknote className="w-3 h-3 text-emerald-600" />
-                              <span>Cash (Paid Out)</span>
-                            </span>
-                            {g.shiftId && (
-                              <span className="text-[10px] text-emerald-600 font-medium">Linked to Shift</span>
-                            )}
-                          </div>
-                        )}
-                      </td>
-                      <td className="py-3.5 px-4 font-mono text-slate-500" data-phone-field="Invoice reference" role="cell">
-                        {g.supplierInvoiceNo || '—'}
-                      </td>
-                      <td className="py-3.5 px-4 text-slate-500 font-mono" data-phone-field="Received" role="cell">
-                        {new Date(g.receivedDate).toLocaleDateString([], {
-                          month: 'short',
-                          day: 'numeric',
-                          year: 'numeric',
-                        })}
-                      </td>
+                <table className="deegayu-card-list w-full min-w-[700px] text-left border-separate border-spacing-0 text-xs" role="table">
+                  <thead role="rowgroup">
+                    <tr className="bg-[#0F172A] border-b border-slate-800 text-white font-semibold text-[11px] uppercase tracking-wider" role="row">
+                      <th className="py-3 px-4" role="columnheader">GRN Number</th>
+                      <th className="py-3 px-4" role="columnheader">Branch</th>
+                      <th className="py-3 px-4" role="columnheader">Supplier</th>
+                      <th className="py-3 px-4" role="columnheader">Payment Method</th>
+                      <th className="py-3 px-4" role="columnheader">Invoice Ref</th>
+                      <th className="py-3 px-4" role="columnheader">Received Date</th>
                       {isOwner ? (
-                        <td className="py-3.5 px-4 text-right font-mono font-bold text-slate-900" data-phone-field="Total cost" role="cell">
-                          {formatLkr(g.totalCost)}
-                        </td>
+                        <th className="py-3 px-4 text-right" role="columnheader">Total Cost</th>
                       ) : (
-                        <td className="py-3.5 px-4 text-center font-mono text-slate-700 font-bold" data-phone-field="Items" role="cell">
-                          {g.items?.length || 1} lines
-                        </td>
+                        <th className="py-3 px-4 text-center" role="columnheader">Items Received</th>
                       )}
-                      <td className="py-3.5 px-4 text-center" data-phone-field="Status" role="cell">
-                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
-                          <CheckCircle2 className="w-3 h-3" />
-                          <span>{g.status}</span>
-                        </span>
-                      </td>
-                      <td className="sticky right-0 bg-white lg:static lg:bg-transparent py-2 px-2 sm:py-3.5 sm:px-4 text-center" data-phone-field="Actions" role="cell">
-                        <button
-                          type="button"
-                          onClick={() => handleOpenGrnDetails(g)}
-                          className="min-h-9 sm:min-h-0 whitespace-nowrap px-2.5 py-1 rounded-lg border border-slate-200 text-slate-700 hover:text-[#EA580C] hover:border-[#EA580C]/40 hover:bg-purple-50/50 text-[11px] font-semibold transition-all inline-flex items-center gap-1"
-                        >
-                          <Eye className="w-3 h-3" />
-                          <span>View Items</span>
-                        </button>
-                      </td>
+                      <th className="py-3 px-4 text-center" role="columnheader">Status</th>
+                      <th className="sticky right-0 bg-[#0F172A] lg:static py-3 px-2 sm:px-4 text-center" role="columnheader">Action</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100" role="rowgroup">
+                    {paginatedGrns.map((g) => (
+                      <tr key={g.id} className="hover:bg-slate-50/70 transition-colors" data-phone-record="" role="row">
+                        <td className="py-3.5 px-4 font-mono font-bold text-slate-900" data-phone-field="" role="cell">
+                          {g.grnNumber}
+                        </td>
+                        <td className="py-3.5 px-4" data-phone-field="Branch" role="cell">
+                          <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold bg-slate-100 text-slate-700">
+                            {BRANCH_NAMES[g.branchId] || 'Branch'}
+                          </span>
+                        </td>
+                        <td className="py-3.5 px-4 font-semibold text-slate-800" data-phone-field="Supplier" role="cell">
+                          {g.supplierName}
+                        </td>
+                        <td className="py-3.5 px-4" data-phone-field="Payment" role="cell">
+                          {g.paymentMethod === 'CHEQUE' ? (
+                            <div className="flex flex-col gap-1 items-start">
+                              <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-md bg-amber-50 text-amber-900 border border-amber-300 font-mono">
+                                <CreditCard className="w-3 h-3 text-amber-600" />
+                                <span>#{g.chequeNumber || '—'}</span>
+                              </span>
+                              <div className="flex items-center gap-1.5 text-[10px] text-slate-500 font-mono">
+                                <span>Due: {g.chequeDate ? new Date(g.chequeDate).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' }) : '—'}</span>
+                                <span className={`px-1.5 py-0.2 rounded font-bold uppercase text-[9px] ${g.chequeStatus === 'CLEARED' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
+                                  }`}>
+                                  {g.chequeStatus || 'PENDING'}
+                                </span>
+                              </div>
+                            </div>
+                          ) : g.paymentMethod === 'CREDIT' ? (
+                            <span className="inline-flex items-center text-[11px] font-semibold px-2 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200">
+                              Credit
+                            </span>
+                          ) : g.paymentMethod === 'BANK_TRANSFER' ? (
+                            <span className="inline-flex items-center text-[11px] font-semibold px-2 py-0.5 rounded bg-purple-50 text-purple-700 border border-purple-200">
+                              Bank Transfer
+                            </span>
+                          ) : (
+                            <div className="flex flex-col gap-0.5 items-start">
+                              <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200">
+                                <Banknote className="w-3 h-3 text-emerald-600" />
+                                <span>Cash (Paid Out)</span>
+                              </span>
+                              {g.shiftId && (
+                                <span className="text-[10px] text-emerald-600 font-medium">Linked to Shift</span>
+                              )}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-3.5 px-4 font-mono text-slate-500" data-phone-field="Invoice reference" role="cell">
+                          {g.supplierInvoiceNo || '—'}
+                        </td>
+                        <td className="py-3.5 px-4 text-slate-500 font-mono" data-phone-field="Received" role="cell">
+                          {new Date(g.receivedDate).toLocaleDateString([], {
+                            month: 'short',
+                            day: 'numeric',
+                            year: 'numeric',
+                          })}
+                        </td>
+                        {isOwner ? (
+                          <td className="py-3.5 px-4 text-right font-mono font-bold text-slate-900" data-phone-field="Total cost" role="cell">
+                            {formatLkr(g.totalCost)}
+                          </td>
+                        ) : (
+                          <td className="py-3.5 px-4 text-center font-mono text-slate-700 font-bold" data-phone-field="Items" role="cell">
+                            {g.items?.length || 1} lines
+                          </td>
+                        )}
+                        <td className="py-3.5 px-4 text-center" data-phone-field="Status" role="cell">
+                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                            <CheckCircle2 className="w-3 h-3" />
+                            <span>{g.status}</span>
+                          </span>
+                        </td>
+                        <td className="sticky right-0 bg-white lg:static lg:bg-transparent py-2 px-2 sm:py-3.5 sm:px-4 text-center" data-phone-field="Actions" role="cell">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenGrnDetails(g)}
+                            className="min-h-9 sm:min-h-0 whitespace-nowrap px-2.5 py-1 rounded-lg border border-slate-200 text-slate-700 hover:text-[#EA580C] hover:border-[#EA580C]/40 hover:bg-purple-50/50 text-[11px] font-semibold transition-all inline-flex items-center gap-1"
+                          >
+                            <Eye className="w-3 h-3" />
+                            <span>View Items</span>
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
 
               {/* Pagination Bar */}
@@ -1461,40 +1461,40 @@ export default function PurchasesPage() {
             <div className="min-w-0 border border-slate-200/80 rounded-2xl overflow-hidden shadow-2xs bg-white">
               <p className="border-b border-slate-100 p-2 text-[11px] text-slate-600 sm:hidden">Swipe to see more columns.</p>
               <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="Purchase orders table">
-              <table className="deegayu-card-list w-full min-w-[470px] text-left border-collapse text-xs" role="table">
-                <thead role="rowgroup">
-                  <tr className="bg-[#0F172A] border-b border-slate-800 text-white font-semibold text-[11px] uppercase tracking-wider" role="row">
-                    <th className="py-3 px-4" role="columnheader">PO Number</th>
-                    <th className="py-3 px-4" role="columnheader">Supplier</th>
-                    <th className="py-3 px-4" role="columnheader">Order Date</th>
-                    <th className="py-3 px-4 text-right" role="columnheader">Total Amount</th>
-                    <th className="py-3 px-4 text-right" role="columnheader">Status</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100" role="rowgroup">
-                  {pos.map((p) => (
-                    <tr key={p.id} className="hover:bg-slate-50/60 transition-colors" data-phone-record="" role="row">
-                      <td className="py-3.5 px-4 font-mono font-bold text-slate-900" data-phone-field="" role="cell">
-                        {p.poNumber}
-                      </td>
-                      <td className="py-3.5 px-4 font-semibold text-slate-800" data-phone-field="Supplier" role="cell">
-                        {p.supplierName}
-                      </td>
-                      <td className="py-3.5 px-4 text-slate-500 font-mono" data-phone-field="Ordered" role="cell">
-                        {new Date(p.orderDate).toLocaleDateString()}
-                      </td>
-                      <td className="py-3.5 px-4 text-right font-mono font-bold text-slate-900" data-phone-field="Total" role="cell">
-                        {formatLkr(p.totalAmount)}
-                      </td>
-                      <td className="py-3.5 px-4 text-right" data-phone-field="Status" role="cell">
-                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200">
-                          <span>{p.status}</span>
-                        </span>
-                      </td>
+                <table className="deegayu-card-list w-full min-w-[470px] text-left border-collapse text-xs" role="table">
+                  <thead role="rowgroup">
+                    <tr className="bg-[#0F172A] border-b border-slate-800 text-white font-semibold text-[11px] uppercase tracking-wider" role="row">
+                      <th className="py-3 px-4" role="columnheader">PO Number</th>
+                      <th className="py-3 px-4" role="columnheader">Supplier</th>
+                      <th className="py-3 px-4" role="columnheader">Order Date</th>
+                      <th className="py-3 px-4 text-right" role="columnheader">Total Amount</th>
+                      <th className="py-3 px-4 text-right" role="columnheader">Status</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100" role="rowgroup">
+                    {pos.map((p) => (
+                      <tr key={p.id} className="hover:bg-slate-50/60 transition-colors" data-phone-record="" role="row">
+                        <td className="py-3.5 px-4 font-mono font-bold text-slate-900" data-phone-field="" role="cell">
+                          {p.poNumber}
+                        </td>
+                        <td className="py-3.5 px-4 font-semibold text-slate-800" data-phone-field="Supplier" role="cell">
+                          {p.supplierName}
+                        </td>
+                        <td className="py-3.5 px-4 text-slate-500 font-mono" data-phone-field="Ordered" role="cell">
+                          {new Date(p.orderDate).toLocaleDateString()}
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono font-bold text-slate-900" data-phone-field="Total" role="cell">
+                          {formatLkr(p.totalAmount)}
+                        </td>
+                        <td className="py-3.5 px-4 text-right" data-phone-field="Status" role="cell">
+                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200">
+                            <span>{p.status}</span>
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
             </div>
           )
@@ -1601,9 +1601,8 @@ export default function PurchasesPage() {
                     </div>
                     <div>
                       <span className="text-[10px] uppercase font-bold text-amber-700 block">Cheque Status</span>
-                      <span className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
-                        viewingGrn.chequeStatus === 'CLEARED' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
-                      }`}>
+                      <span className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${viewingGrn.chequeStatus === 'CLEARED' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
+                        }`}>
                         {viewingGrn.chequeStatus || 'PENDING'}
                       </span>
                     </div>
@@ -1889,11 +1888,10 @@ export default function PurchasesPage() {
                     <button
                       type="button"
                       onClick={() => setGrnPaymentMethod('CASH')}
-                      className={`px-3 py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
-                        grnPaymentMethod === 'CASH'
+                      className={`px-3 py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer flex items-center justify-center gap-1.5 ${grnPaymentMethod === 'CASH'
                           ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
                           : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
-                      }`}
+                        }`}
                     >
                       <Banknote className="w-3.5 h-3.5" />
                       <span>Cash (Drawer Payout)</span>
@@ -1901,11 +1899,10 @@ export default function PurchasesPage() {
                     <button
                       type="button"
                       onClick={() => setGrnPaymentMethod('CHEQUE')}
-                      className={`px-3 py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
-                        grnPaymentMethod === 'CHEQUE'
+                      className={`px-3 py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer flex items-center justify-center gap-1.5 ${grnPaymentMethod === 'CHEQUE'
                           ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
                           : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
-                      }`}
+                        }`}
                     >
                       <CreditCard className="w-3.5 h-3.5" />
                       <span>Cheque (Post-Dated)</span>
@@ -1913,22 +1910,20 @@ export default function PurchasesPage() {
                     <button
                       type="button"
                       onClick={() => setGrnPaymentMethod('CREDIT')}
-                      className={`px-3 py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
-                        grnPaymentMethod === 'CREDIT'
+                      className={`px-3 py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer flex items-center justify-center gap-1.5 ${grnPaymentMethod === 'CREDIT'
                           ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
                           : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
-                      }`}
+                        }`}
                     >
                       <span>Credit</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => setGrnPaymentMethod('BANK_TRANSFER')}
-                      className={`px-3 py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
-                        grnPaymentMethod === 'BANK_TRANSFER'
+                      className={`px-3 py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer flex items-center justify-center gap-1.5 ${grnPaymentMethod === 'BANK_TRANSFER'
                           ? 'bg-purple-600 text-white border-purple-600 shadow-xs'
                           : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
-                      }`}
+                        }`}
                     >
                       <span>Bank Transfer</span>
                     </button>
@@ -2058,13 +2053,12 @@ export default function PurchasesPage() {
                                     <span className="text-slate-500">Barcode: {p.barcode}</span>
                                   )}
                                   <span
-                                    className={`px-1.5 py-0.5 rounded-md font-semibold text-[10px] ${
-                                      stock > 5
+                                    className={`px-1.5 py-0.5 rounded-md font-semibold text-[10px] ${stock > 5
                                         ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
                                         : stock > 0
-                                        ? 'bg-amber-50 text-amber-700 border border-amber-200'
-                                        : 'bg-rose-50 text-rose-700 border border-rose-200'
-                                    }`}
+                                          ? 'bg-amber-50 text-amber-700 border border-amber-200'
+                                          : 'bg-rose-50 text-rose-700 border border-rose-200'
+                                      }`}
                                   >
                                     {effectiveBranchName}: {stock} in stock
                                   </span>
@@ -2122,13 +2116,12 @@ export default function PurchasesPage() {
                         return (
                           <div className="flex items-center gap-2">
                             <span
-                              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold border ${
-                                currentStock > 5
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold border ${currentStock > 5
                                   ? 'bg-emerald-50 text-emerald-700 border-emerald-300'
                                   : currentStock > 0
-                                  ? 'bg-amber-50 text-amber-700 border-amber-300'
-                                  : 'bg-rose-50 text-rose-700 border-rose-300'
-                              }`}
+                                    ? 'bg-amber-50 text-amber-700 border-amber-300'
+                                    : 'bg-rose-50 text-rose-700 border-rose-300'
+                                }`}
                             >
                               <Package className="w-3.5 h-3.5" />
                               <span>Current Stock ({effectiveBranchName}): {currentStock} units</span>
@@ -2256,9 +2249,8 @@ export default function PurchasesPage() {
                       return (
                         <div
                           key={idx}
-                          className={`p-2.5 flex flex-col gap-2 transition-colors ${
-                            isHighlighted ? 'bg-orange-50/70' : 'bg-white'
-                          }`}
+                          className={`p-2.5 flex flex-col gap-2 transition-colors ${isHighlighted ? 'bg-orange-50/70' : 'bg-white'
+                            }`}
                         >
                           <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5">
                             <div className="min-w-0 flex-1">
@@ -2280,13 +2272,12 @@ export default function PurchasesPage() {
                             {/* Live Branch Stock Column */}
                             <div className="text-right shrink-0 px-1">
                               <div
-                                className={`text-[11px] font-bold ${
-                                  itemStock > 5
+                                className={`text-[11px] font-bold ${itemStock > 5
                                     ? 'text-emerald-700'
                                     : itemStock > 0
-                                    ? 'text-amber-700'
-                                    : 'text-rose-600'
-                                }`}
+                                      ? 'text-amber-700'
+                                      : 'text-rose-600'
+                                  }`}
                               >
                                 Current: {itemStock}
                               </div>
@@ -2357,11 +2348,10 @@ export default function PurchasesPage() {
                             </label>
 
                             <label
-                              className={`flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 border ${
-                                isBelowCost
+                              className={`flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 border ${isBelowCost
                                   ? 'bg-amber-50 border-amber-300'
                                   : 'bg-yellow-50/60 border-yellow-200'
-                              }`}
+                                }`}
                             >
                               <span className="text-[11px] font-semibold text-slate-700 whitespace-nowrap">
                                 Selling Price (LKR)
@@ -2382,11 +2372,10 @@ export default function PurchasesPage() {
                                     )
                                   );
                                 }}
-                                className={`w-24 px-2 py-1 text-xs rounded-md border font-mono font-bold text-right focus:outline-none focus:ring-2 ${
-                                  isBelowCost
+                                className={`w-24 px-2 py-1 text-xs rounded-md border font-mono font-bold text-right focus:outline-none focus:ring-2 ${isBelowCost
                                     ? 'bg-amber-50 border-amber-400 text-amber-800 focus:border-amber-500 focus:ring-amber-200'
                                     : 'bg-yellow-50 border-yellow-300 text-emerald-700 focus:border-amber-500 focus:ring-amber-200'
-                                }`}
+                                  }`}
                               />
                             </label>
 
