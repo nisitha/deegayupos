@@ -519,6 +519,232 @@ export default function CashReconciliationPage() {
   const [editingGoodsShiftId, setEditingGoodsShiftId] = useState<string | null>(null);
   const [editingGoodsValue, setEditingGoodsValue] = useState<string>('');
   const [savingGoodsShift, setSavingGoodsShift] = useState<boolean>(false);
+  const [editingOpeningShiftId, setEditingOpeningShiftId] = useState<string | null>(null);
+  const [editingOpeningValue, setEditingOpeningValue] = useState<string>('');
+  const [editingOpeningReason, setEditingOpeningReason] = useState<string>('');
+  const [savingOpeningShift, setSavingOpeningShift] = useState<boolean>(false);
+  const [editingRemainingShiftId, setEditingRemainingShiftId] = useState<string | null>(null);
+  const [editingRemainingValue, setEditingRemainingValue] = useState<string>('');
+  const [editingRemainingReason, setEditingRemainingReason] = useState<string>('');
+  const [savingRemainingShift, setSavingRemainingShift] = useState<boolean>(false);
+
+  const handleSaveOpeningFloat = async (sh: any) => {
+    const reason = editingOpeningReason.trim();
+    if (!reason) {
+      alert('Please enter a reason for editing the opening float.');
+      return;
+    }
+    const newOpening = Math.max(0, Math.round((parseFloat(editingOpeningValue) || 0) * 100) / 100);
+    setSavingOpeningShift(true);
+    try {
+      const oldOpening = Number(sh.opening_float || 0);
+      const totalCashAvailable =
+        Math.round((newOpening + (sh.pos_cash_sales || 0) + (sh.modaka_total_amount || 0)) * 100) / 100;
+      const expenses = (sh.goods_purchased_paid || 0) + (sh.other_expenses || 0);
+      const newExpectedDrawer = Math.max(
+        0,
+        Math.round((totalCashAvailable - expenses - (sh.banked_amount || 0)) * 100) / 100
+      );
+      const countedDrawer = Number(sh.counted_remaining_drawer_cash ?? sh.closing_drawer_float ?? 0);
+      const newVariance = Math.round((countedDrawer - newExpectedDrawer) * 100) / 100;
+      const newTallyStatus =
+        Math.abs(newVariance) < 0.01 ? 'balanced' : newVariance > 0 ? 'excess' : 'shortage';
+      const newSalaryDeduction = newVariance < 0 ? Math.abs(newVariance) : 0;
+      const fixNote = `[Owner Audit Fix: Opening Float ${oldOpening.toFixed(2)} -> ${newOpening.toFixed(2)} | Reason: ${reason}]`;
+      const updatedNotes = sh.handover_notes ? `${sh.handover_notes}\n${fixNote}` : fixNote;
+
+      const { error } = await supabase
+        .from('cashier_shifts')
+        .update({
+          opening_float: newOpening,
+          total_cash_available: totalCashAvailable,
+          expected_remaining_drawer_cash: newExpectedDrawer,
+          cash_variance: newVariance,
+          tally_status: newTallyStatus,
+          salary_deduction_amount: newSalaryDeduction,
+          handover_notes: updatedNotes,
+        })
+        .eq('id', sh.id);
+      if (error) throw error;
+
+      await supabase.from('audit_logs').insert({
+        tenant_id: business?.id || sh.tenant_id || null,
+        user_id: user?.id || null,
+        action: 'OWNER_EDIT_OPENING_FLOAT',
+        entity_type: 'cashier_shifts',
+        entity_id: sh.id,
+        details: {
+          shift_id: sh.id,
+          branch_id: sh.branch_id,
+          old_opening_float: oldOpening,
+          new_opening_float: newOpening,
+          new_variance: newVariance,
+          reason,
+        },
+      });
+
+      setWorksheetData((prev: any) => ({
+        ...prev,
+        shifts: (prev.shifts || []).map((row: any) =>
+          row.id === sh.id
+            ? {
+                ...row,
+                opening_float: newOpening,
+                total_cash_available: totalCashAvailable,
+                expected_remaining_drawer_cash: newExpectedDrawer,
+                cash_variance: newVariance,
+                tally_status: newTallyStatus,
+                salary_deduction_amount: newSalaryDeduction,
+                handover_notes: updatedNotes,
+              }
+            : row
+        ),
+      }));
+      setEditingOpeningShiftId(null);
+      setEditingOpeningReason('');
+    } catch (err: any) {
+      alert(err?.message || 'Failed to update opening float');
+    } finally {
+      setSavingOpeningShift(false);
+    }
+  };
+
+  const handleSaveDeclaredRemainingDrawer = async (sh: any) => {
+    const reason = editingRemainingReason.trim();
+    if (!reason) {
+      alert('Please enter a reason for editing the declared remaining drawer.');
+      return;
+    }
+    const newRemaining = Math.max(0, Math.round((parseFloat(editingRemainingValue) || 0) * 100) / 100);
+    setSavingRemainingShift(true);
+    try {
+      const oldRemaining = Number(sh.counted_remaining_drawer_cash ?? sh.closing_drawer_float ?? 0);
+      const shiftInflow =
+        (sh.opening_float || 0) + (sh.pos_cash_sales || 0) + (sh.modaka_total_amount || 0);
+      const expenses = (sh.goods_purchased_paid || 0) + (sh.other_expenses || 0);
+      const expectedDrawer = Math.max(
+        0,
+        Math.round((shiftInflow - expenses - (sh.banked_amount || 0)) * 100) / 100
+      );
+      const newVariance = Math.round((newRemaining - expectedDrawer) * 100) / 100;
+      const newTallyStatus =
+        Math.abs(newVariance) < 0.01 ? 'balanced' : newVariance > 0 ? 'excess' : 'shortage';
+      const newSalaryDeduction = newVariance < 0 ? Math.abs(newVariance) : 0;
+      const fixNote = `[Owner Audit Fix: Remaining Drawer ${oldRemaining.toFixed(2)} -> ${newRemaining.toFixed(2)} | Reason: ${reason}]`;
+      const updatedNotes = sh.handover_notes ? `${sh.handover_notes}\n${fixNote}` : fixNote;
+
+      const { error } = await supabase
+        .from('cashier_shifts')
+        .update({
+          counted_remaining_drawer_cash: newRemaining,
+          closing_drawer_float: newRemaining,
+          cash_variance: newVariance,
+          tally_status: newTallyStatus,
+          salary_deduction_amount: newSalaryDeduction,
+          handover_notes: updatedNotes,
+        })
+        .eq('id', sh.id);
+      if (error) throw error;
+
+      // Sync the immediately following chronological shift on the same branch
+      let syncedNextShiftId: string | null = null;
+      let nextShiftUpdated: any = null;
+      const { data: nextShifts } = await supabase
+        .from('cashier_shifts')
+        .select('*')
+        .eq('branch_id', sh.branch_id)
+        .gt('opened_at', sh.opened_at)
+        .order('opened_at', { ascending: true })
+        .limit(1);
+
+      const nextShift = nextShifts?.[0];
+      if (nextShift) {
+        const nextOldOpening = Number(nextShift.opening_float || 0);
+        const nextTotalAvail =
+          Math.round((newRemaining + (nextShift.pos_cash_sales || 0) + (nextShift.modaka_total_amount || 0)) * 100) / 100;
+        const nextExpenses = (nextShift.goods_purchased_paid || 0) + (nextShift.other_expenses || 0);
+        const nextExpected = Math.max(
+          0,
+          Math.round((nextTotalAvail - nextExpenses - (nextShift.banked_amount || 0)) * 100) / 100
+        );
+        const nextCounted = Number(nextShift.counted_remaining_drawer_cash ?? nextShift.closing_drawer_float ?? 0);
+        const nextVar = Math.round((nextCounted - nextExpected) * 100) / 100;
+        const nextTally = Math.abs(nextVar) < 0.01 ? 'balanced' : nextVar > 0 ? 'excess' : 'shortage';
+        const nextSalDed = nextVar < 0 ? Math.abs(nextVar) : 0;
+        const nextNote = `[Owner Audit Fix: Opening Float synced ${nextOldOpening.toFixed(2)} -> ${newRemaining.toFixed(2)} from prev shift ${sh.id.slice(0, 8)} | Reason: ${reason}]`;
+        const nextNotes = nextShift.handover_notes ? `${nextShift.handover_notes}\n${nextNote}` : nextNote;
+
+        const { error: nextErr } = await supabase
+          .from('cashier_shifts')
+          .update({
+            opening_float: newRemaining,
+            total_cash_available: nextTotalAvail,
+            expected_remaining_drawer_cash: nextExpected,
+            cash_variance: nextVar,
+            tally_status: nextTally,
+            salary_deduction_amount: nextSalDed,
+            handover_notes: nextNotes,
+          })
+          .eq('id', nextShift.id);
+        if (!nextErr) {
+          syncedNextShiftId = nextShift.id;
+          nextShiftUpdated = {
+            ...nextShift,
+            opening_float: newRemaining,
+            total_cash_available: nextTotalAvail,
+            expected_remaining_drawer_cash: nextExpected,
+            cash_variance: nextVar,
+            tally_status: nextTally,
+            salary_deduction_amount: nextSalDed,
+            handover_notes: nextNotes,
+          };
+        }
+      }
+
+      await supabase.from('audit_logs').insert({
+        tenant_id: business?.id || sh.tenant_id || null,
+        user_id: user?.id || null,
+        action: 'OWNER_EDIT_REMAINING_DRAWER',
+        entity_type: 'cashier_shifts',
+        entity_id: sh.id,
+        details: {
+          shift_id: sh.id,
+          branch_id: sh.branch_id,
+          old_remaining_drawer: oldRemaining,
+          new_remaining_drawer: newRemaining,
+          synced_next_shift_id: syncedNextShiftId,
+          reason,
+        },
+      });
+
+      setWorksheetData((prev: any) => ({
+        ...prev,
+        shifts: (prev.shifts || []).map((row: any) => {
+          if (row.id === sh.id) {
+            return {
+              ...row,
+              counted_remaining_drawer_cash: newRemaining,
+              closing_drawer_float: newRemaining,
+              cash_variance: newVariance,
+              tally_status: newTallyStatus,
+              salary_deduction_amount: newSalaryDeduction,
+              handover_notes: updatedNotes,
+            };
+          }
+          if (nextShiftUpdated && row.id === nextShiftUpdated.id) {
+            return nextShiftUpdated;
+          }
+          return row;
+        }),
+      }));
+      setEditingRemainingShiftId(null);
+      setEditingRemainingReason('');
+    } catch (err: any) {
+      alert(err?.message || 'Failed to update remaining drawer');
+    } finally {
+      setSavingRemainingShift(false);
+    }
+  };
 
   const handleSaveGoodsPurchased = async (sh: any) => {
     const newGoods = Math.max(0, Math.round((parseFloat(editingGoodsValue) || 0) * 100) / 100);
@@ -2393,9 +2619,60 @@ export default function CashReconciliationPage() {
                                 </span>
                               )}
                             </div>
-                            <span className="font-mono font-bold text-slate-200 whitespace-nowrap shrink-0 text-right">
-                              LKR {(sh.opening_float || 0).toLocaleString('en-LK', { minimumFractionDigits: 2 })}
-                            </span>
+                            {isOwner && editingOpeningShiftId === sh.id ? (
+                              <div className="flex flex-wrap items-center justify-end gap-1.5">
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="0.01"
+                                  value={editingOpeningValue}
+                                  onChange={(e) => setEditingOpeningValue(e.target.value)}
+                                  className="w-24 px-1.5 py-0.5 text-xs font-mono font-bold text-slate-900 bg-yellow-50 border border-yellow-300 rounded text-right focus:outline-none focus:border-amber-500"
+                                />
+                                <input
+                                  type="text"
+                                  placeholder="Reason (required)"
+                                  value={editingOpeningReason}
+                                  onChange={(e) => setEditingOpeningReason(e.target.value)}
+                                  className="w-32 px-1.5 py-0.5 text-[10px] text-slate-900 bg-white border border-slate-300 rounded focus:outline-none focus:border-amber-500"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={savingOpeningShift}
+                                  onClick={() => handleSaveOpeningFloat(sh)}
+                                  className="px-2 py-0.5 text-[10px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded cursor-pointer disabled:opacity-50"
+                                >
+                                  {savingOpeningShift ? '...' : 'Save'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => { setEditingOpeningShiftId(null); setEditingOpeningReason(''); }}
+                                  className="px-1.5 py-0.5 text-[10px] font-semibold bg-slate-700 hover:bg-slate-600 text-slate-200 rounded cursor-pointer"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            ) : (
+                              <div className="flex items-center gap-2 shrink-0">
+                                <span className="font-mono font-bold text-slate-200 whitespace-nowrap text-right">
+                                  LKR {(sh.opening_float || 0).toLocaleString('en-LK', { minimumFractionDigits: 2 })}
+                                </span>
+                                {isOwner && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingOpeningShiftId(sh.id);
+                                      setEditingOpeningValue(String(sh.opening_float || 0));
+                                      setEditingOpeningReason('');
+                                    }}
+                                    className="px-1.5 py-0.5 text-[10px] font-semibold bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 rounded cursor-pointer"
+                                    title="Edit Opening Float"
+                                  >
+                                    Edit
+                                  </button>
+                                )}
+                              </div>
+                            )}
                           </div>
                           <div className="flex items-center justify-between gap-2">
                             <span className="text-slate-400">POS Cash Sales:</span>
@@ -2579,9 +2856,60 @@ export default function CashReconciliationPage() {
                           </div>
                           <div className="flex items-center justify-between gap-2">
                             <span className="text-slate-300 font-semibold truncate">Declared Remaining Drawer (Float Carry):</span>
-                            <span className="font-mono font-bold text-emerald-400 whitespace-nowrap shrink-0 text-right">
-                              LKR {countedDrawer.toLocaleString('en-LK', { minimumFractionDigits: 2 })}
-                            </span>
+                            {isOwner && sh.status === 'closed' && editingRemainingShiftId === sh.id ? (
+                              <div className="flex flex-wrap items-center justify-end gap-1.5">
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="0.01"
+                                  value={editingRemainingValue}
+                                  onChange={(e) => setEditingRemainingValue(e.target.value)}
+                                  className="w-24 px-1.5 py-0.5 text-xs font-mono font-bold text-slate-900 bg-yellow-50 border border-yellow-300 rounded text-right focus:outline-none focus:border-amber-500"
+                                />
+                                <input
+                                  type="text"
+                                  placeholder="Reason (required)"
+                                  value={editingRemainingReason}
+                                  onChange={(e) => setEditingRemainingReason(e.target.value)}
+                                  className="w-32 px-1.5 py-0.5 text-[10px] text-slate-900 bg-white border border-slate-300 rounded focus:outline-none focus:border-amber-500"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={savingRemainingShift}
+                                  onClick={() => handleSaveDeclaredRemainingDrawer(sh)}
+                                  className="px-2 py-0.5 text-[10px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded cursor-pointer disabled:opacity-50"
+                                >
+                                  {savingRemainingShift ? '...' : 'Save'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => { setEditingRemainingShiftId(null); setEditingRemainingReason(''); }}
+                                  className="px-1.5 py-0.5 text-[10px] font-semibold bg-slate-700 hover:bg-slate-600 text-slate-200 rounded cursor-pointer"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            ) : (
+                              <div className="flex items-center gap-2 shrink-0">
+                                <span className="font-mono font-bold text-emerald-400 whitespace-nowrap text-right">
+                                  LKR {countedDrawer.toLocaleString('en-LK', { minimumFractionDigits: 2 })}
+                                </span>
+                                {isOwner && sh.status === 'closed' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingRemainingShiftId(sh.id);
+                                      setEditingRemainingValue(String(countedDrawer || 0));
+                                      setEditingRemainingReason('');
+                                    }}
+                                    className="px-1.5 py-0.5 text-[10px] font-semibold bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 rounded cursor-pointer"
+                                    title="Edit Declared Remaining Drawer (syncs next shift)"
+                                  >
+                                    Edit
+                                  </button>
+                                )}
+                              </div>
+                            )}
                           </div>
 
                           {/* Expandable Denominations */}

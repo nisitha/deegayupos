@@ -85,6 +85,7 @@ interface GrnLineItemDetail {
 
 export default function PurchasesPage() {
   const {
+    business,
     isOwner,
     selectedBranchId,
     branches,
@@ -130,6 +131,112 @@ export default function PurchasesPage() {
   const [grnPaymentMethod, setGrnPaymentMethod] = useState<'CASH' | 'CHEQUE' | 'CREDIT' | 'BANK_TRANSFER'>('CASH');
   const [grnChequeNumber, setGrnChequeNumber] = useState<string>('');
   const [grnChequeDate, setGrnChequeDate] = useState<string>('');
+  const [editingPaymentGrnId, setEditingPaymentGrnId] = useState<string | null>(null);
+  const [editingPaymentMethod, setEditingPaymentMethod] = useState<'CASH' | 'CHEQUE' | 'CREDIT' | 'BANK_TRANSFER'>('CASH');
+  const [editingPaymentReason, setEditingPaymentReason] = useState<string>('');
+  const [savingPaymentMethod, setSavingPaymentMethod] = useState<boolean>(false);
+
+  const handleChangeGrnPaymentMethod = async (g: any) => {
+    const reason = editingPaymentReason.trim();
+    if (!reason) {
+      alert('Please enter a reason for changing the GRN payment method.');
+      return;
+    }
+    const oldMethod = g.paymentMethod || 'CASH';
+    const newMethod = editingPaymentMethod;
+    if (oldMethod === newMethod) {
+      setEditingPaymentGrnId(null);
+      return;
+    }
+    setSavingPaymentMethod(true);
+    try {
+      const { error: grnErr } = await supabase
+        .from('goods_received_notes')
+        .update({
+          payment_method: newMethod,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', g.id);
+      if (grnErr) throw grnErr;
+
+      // Recalculate linked shift totals when switching to/from CASH
+      let recalculatedShiftId: string | null = null;
+      if (g.shiftId && (oldMethod === 'CASH' || newMethod === 'CASH')) {
+        const [{ data: cashGrns }, { data: sh }] = await Promise.all([
+          supabase
+            .from('goods_received_notes')
+            .select('total_cost, total_amount')
+            .eq('shift_id', g.shiftId)
+            .eq('payment_method', 'CASH'),
+          supabase.from('cashier_shifts').select('*').eq('id', g.shiftId).maybeSingle(),
+        ]);
+
+        if (sh) {
+          const newGoodsPaid = Math.round(
+            (cashGrns || []).reduce(
+              (acc: number, row: any) => acc + Number(row.total_cost ?? row.total_amount ?? 0),
+              0
+            ) * 100
+          ) / 100;
+          const shiftInflow =
+            Number(sh.opening_float || 0) +
+            Number(sh.pos_cash_sales || 0) +
+            Number(sh.modaka_total_amount || 0);
+          const newExpectedDrawer = Math.max(
+            0,
+            Math.round((shiftInflow - newGoodsPaid - Number(sh.other_expenses || 0) - Number(sh.banked_amount || 0)) * 100) / 100
+          );
+          const countedDrawer = Number(sh.counted_remaining_drawer_cash ?? sh.closing_drawer_float ?? 0);
+          const newVariance = Math.round((countedDrawer - newExpectedDrawer) * 100) / 100;
+          const newTallyStatus =
+            Math.abs(newVariance) < 0.01 ? 'balanced' : newVariance > 0 ? 'excess' : 'shortage';
+          const newSalaryDeduction = newVariance < 0 ? Math.abs(newVariance) : 0;
+          const fixNote = `[Owner Audit Fix: ${g.grnNumber} payment ${oldMethod} -> ${newMethod} | Goods Paid Out -> ${newGoodsPaid.toFixed(2)} | Reason: ${reason}]`;
+          const updatedNotes = sh.handover_notes ? `${sh.handover_notes}\n${fixNote}` : fixNote;
+
+          await supabase
+            .from('cashier_shifts')
+            .update({
+              goods_purchased_paid: newGoodsPaid,
+              expected_remaining_drawer_cash: newExpectedDrawer,
+              cash_variance: newVariance,
+              tally_status: newTallyStatus,
+              salary_deduction_amount: newSalaryDeduction,
+              handover_notes: updatedNotes,
+            })
+            .eq('id', sh.id);
+          recalculatedShiftId = sh.id;
+        }
+      }
+
+      await supabase.from('audit_logs').insert({
+        tenant_id: business?.id || null,
+        user_id: user?.id || null,
+        action: 'OWNER_CHANGE_GRN_PAYMENT_METHOD',
+        entity_type: 'goods_received_notes',
+        entity_id: g.id,
+        details: {
+          grn_id: g.id,
+          grn_number: g.grnNumber,
+          branch_id: g.branchId,
+          old_payment_method: oldMethod,
+          new_payment_method: newMethod,
+          shift_id: recalculatedShiftId,
+          reason,
+        },
+      });
+
+      setGrns((prev) =>
+        prev.map((row) => (row.id === g.id ? { ...row, paymentMethod: newMethod } : row))
+      );
+      setEditingPaymentGrnId(null);
+      setEditingPaymentReason('');
+    } catch (err: any) {
+      alert(err?.message || 'Failed to change GRN payment method');
+    } finally {
+      setSavingPaymentMethod(false);
+    }
+  };
   const [grnItems, setGrnItems] = useState<
     {
       productId: string;
@@ -1340,36 +1447,90 @@ export default function PurchasesPage() {
                           {g.supplierName}
                         </td>
                         <td className="py-3.5 px-4" data-phone-field="Payment" role="cell">
-                          {g.paymentMethod === 'CHEQUE' ? (
-                            <div className="flex flex-col gap-1 items-start">
-                              <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-md bg-amber-50 text-amber-900 border border-amber-300 font-mono">
-                                <CreditCard className="w-3 h-3 text-amber-600" />
-                                <span>#{g.chequeNumber || '—'}</span>
-                              </span>
-                              <div className="flex items-center gap-1.5 text-[10px] text-slate-500 font-mono">
-                                <span>Due: {g.chequeDate ? new Date(g.chequeDate).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' }) : '—'}</span>
-                                <span className={`px-1.5 py-0.2 rounded font-bold uppercase text-[9px] ${g.chequeStatus === 'CLEARED' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
-                                  }`}>
-                                  {g.chequeStatus || 'PENDING'}
-                                </span>
+                          {isOwner && editingPaymentGrnId === g.id ? (
+                            <div className="flex flex-col gap-1.5 min-w-[180px]">
+                              <select
+                                value={editingPaymentMethod}
+                                onChange={(e) => setEditingPaymentMethod(e.target.value as any)}
+                                className="px-2 py-1 text-[11px] font-bold rounded border border-amber-300 bg-yellow-50 text-slate-900"
+                              >
+                                <option value="CASH">CASH (Paid Out)</option>
+                                <option value="CHEQUE">CHEQUE</option>
+                                <option value="CREDIT">CREDIT</option>
+                                <option value="BANK_TRANSFER">BANK_TRANSFER</option>
+                              </select>
+                              <input
+                                type="text"
+                                placeholder="Reason (required)"
+                                value={editingPaymentReason}
+                                onChange={(e) => setEditingPaymentReason(e.target.value)}
+                                className="px-2 py-1 text-[10px] rounded border border-slate-300 text-slate-900"
+                              />
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={savingPaymentMethod}
+                                  onClick={() => handleChangeGrnPaymentMethod(g)}
+                                  className="px-2 py-0.5 text-[10px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded cursor-pointer disabled:opacity-50"
+                                >
+                                  {savingPaymentMethod ? 'Saving...' : 'Save'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => { setEditingPaymentGrnId(null); setEditingPaymentReason(''); }}
+                                  className="px-2 py-0.5 text-[10px] font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 rounded cursor-pointer"
+                                >
+                                  Cancel
+                                </button>
                               </div>
                             </div>
-                          ) : g.paymentMethod === 'CREDIT' ? (
-                            <span className="inline-flex items-center text-[11px] font-semibold px-2 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200">
-                              Credit
-                            </span>
-                          ) : g.paymentMethod === 'BANK_TRANSFER' ? (
-                            <span className="inline-flex items-center text-[11px] font-semibold px-2 py-0.5 rounded bg-purple-50 text-purple-700 border border-purple-200">
-                              Bank Transfer
-                            </span>
                           ) : (
-                            <div className="flex flex-col gap-0.5 items-start">
-                              <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200">
-                                <Banknote className="w-3 h-3 text-emerald-600" />
-                                <span>Cash (Paid Out)</span>
-                              </span>
-                              {g.shiftId && (
-                                <span className="text-[10px] text-emerald-600 font-medium">Linked to Shift</span>
+                            <div className="flex flex-col gap-1 items-start">
+                              {g.paymentMethod === 'CHEQUE' ? (
+                                <div className="flex flex-col gap-1 items-start">
+                                  <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-md bg-amber-50 text-amber-900 border border-amber-300 font-mono">
+                                    <CreditCard className="w-3 h-3 text-amber-600" />
+                                    <span>#{g.chequeNumber || '—'}</span>
+                                  </span>
+                                  <div className="flex items-center gap-1.5 text-[10px] text-slate-500 font-mono">
+                                    <span>Due: {g.chequeDate ? new Date(g.chequeDate).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' }) : '—'}</span>
+                                    <span className={`px-1.5 py-0.2 rounded font-bold uppercase text-[9px] ${g.chequeStatus === 'CLEARED' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
+                                      }`}>
+                                      {g.chequeStatus || 'PENDING'}
+                                    </span>
+                                  </div>
+                                </div>
+                              ) : g.paymentMethod === 'CREDIT' ? (
+                                <span className="inline-flex items-center text-[11px] font-semibold px-2 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200">
+                                  Credit
+                                </span>
+                              ) : g.paymentMethod === 'BANK_TRANSFER' ? (
+                                <span className="inline-flex items-center text-[11px] font-semibold px-2 py-0.5 rounded bg-purple-50 text-purple-700 border border-purple-200">
+                                  Bank Transfer
+                                </span>
+                              ) : (
+                                <div className="flex flex-col gap-0.5 items-start">
+                                  <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200">
+                                    <Banknote className="w-3 h-3 text-emerald-600" />
+                                    <span>Cash (Paid Out)</span>
+                                  </span>
+                                  {g.shiftId && (
+                                    <span className="text-[10px] text-emerald-600 font-medium">Linked to Shift</span>
+                                  )}
+                                </div>
+                              )}
+                              {isOwner && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingPaymentGrnId(g.id);
+                                    setEditingPaymentMethod((g.paymentMethod || 'CASH') as any);
+                                    setEditingPaymentReason('');
+                                  }}
+                                  className="text-[10px] font-semibold text-indigo-600 hover:text-indigo-800 underline cursor-pointer"
+                                >
+                                  Change Payment Method
+                                </button>
                               )}
                             </div>
                           )}
