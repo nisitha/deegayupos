@@ -165,7 +165,7 @@ export default function PurchasesPage() {
         const [{ data: cashGrns }, { data: sh }] = await Promise.all([
           supabase
             .from('goods_received_notes')
-            .select('total_cost, total_amount')
+            .select('total_cost, total_amount, return_credit_applied')
             .eq('shift_id', g.shiftId)
             .eq('payment_method', 'CASH'),
           supabase.from('cashier_shifts').select('*').eq('id', g.shiftId).maybeSingle(),
@@ -174,7 +174,8 @@ export default function PurchasesPage() {
         if (sh) {
           const newGoodsPaid = Math.round(
             (cashGrns || []).reduce(
-              (acc: number, row: any) => acc + Number(row.total_cost ?? row.total_amount ?? 0),
+              (acc: number, row: any) =>
+                acc + Math.max(0, Number(row.total_cost ?? row.total_amount ?? 0) - Number(row.return_credit_applied || 0)),
               0
             ) * 100
           ) / 100;

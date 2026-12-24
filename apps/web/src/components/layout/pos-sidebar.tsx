@@ -66,6 +66,8 @@ const MENU_SECTIONS: SidebarMenuSection[] = [
       { name: 'Catalog', href: '/dashboard/products', icon: Package },
       { name: 'Branch Inventory', href: '/dashboard/inventory', icon: Boxes },
       { name: 'Stock Transfers', href: '/dashboard/transfers', icon: ArrowLeftRight },
+      { name: 'Monthly Stocktake', href: '/dashboard/inventory/stocktake', icon: ClipboardCheck },
+      { name: 'Expired Returns', href: '/dashboard/inventory/expired-returns', icon: Boxes },
       { name: 'Suppliers (94)', href: '/dashboard/suppliers', icon: Truck },
       { name: 'Purchases & GRN', href: '/dashboard/purchases', icon: ClipboardCheck },
       { name: 'Special Sales & Stock', href: '/dashboard/finance/modaka/', icon: FileSpreadsheet, badge: 'A-F' },
