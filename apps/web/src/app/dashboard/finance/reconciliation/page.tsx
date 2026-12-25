@@ -830,29 +830,32 @@ export default function CashReconciliationPage() {
       const shiftInflow =
         (sh.opening_float || 0) + (sh.pos_cash_sales || 0) + (sh.modaka_total_amount || 0);
       const expenses = (sh.goods_purchased_paid || 0) + (sh.other_expenses || 0);
-      let newRemaining = currentRemaining;
-      if (newBanked > oldBanked && newBanked + currentRemaining > shiftInflow - expenses) {
-        newRemaining = Math.max(0, Math.round((currentRemaining - (newBanked - oldBanked)) * 100) / 100);
-      }
-      const newExpectedDrawer = Math.max(
-        0,
-        Math.round((shiftInflow - expenses - newBanked) * 100) / 100
-      );
-      const newVariance = Math.round((newRemaining - newExpectedDrawer) * 100) / 100;
+      // Preserve physical closing drawer float unchanged when only banked_amount is edited
+      const newRemaining = Math.round(currentRemaining * 100) / 100;
+      const expectedBeforeBank = Math.round((shiftInflow - expenses) * 100) / 100;
+      const totalAccounted = Math.round((newBanked + newRemaining) * 100) / 100;
+      const newVariance = Math.round((totalAccounted - expectedBeforeBank) * 100) / 100;
+      const newExpectedDrawer = Math.round((expectedBeforeBank - newBanked) * 100) / 100;
       const newTallyStatus =
         Math.abs(newVariance) < 0.01 ? 'balanced' : newVariance > 0 ? 'excess' : 'shortage';
       const newSalaryDeduction = newVariance < 0 ? Math.abs(newVariance) : 0;
       const newExtraIncome = newVariance > 0 ? newVariance : 0;
 
-      const correctionNote = `[Owner Correction: Banked Amount updated from LKR ${(sh.banked_amount || 0).toLocaleString('en-LK', { minimumFractionDigits: 2 })} to LKR ${newBanked.toLocaleString('en-LK', { minimumFractionDigits: 2 })} | Variance: LKR ${newVariance.toLocaleString('en-LK', { minimumFractionDigits: 2 })}]`;
-      const updatedNotes = sh.handover_notes
-        ? `${sh.handover_notes}\n${correctionNote}`
+      const priorNotes = (sh.handover_notes || '').replace(
+        /\[Excess Extra Income:/g,
+        '[Superseded Excess Extra Income:'
+      );
+      const correctionNote = `[Owner Correction: Banked Amount updated from LKR ${oldBanked.toLocaleString('en-LK', { minimumFractionDigits: 2 })} to LKR ${newBanked.toLocaleString('en-LK', { minimumFractionDigits: 2 })} | Variance: LKR ${newVariance.toLocaleString('en-LK', { minimumFractionDigits: 2 })}]`;
+      const updatedNotes = priorNotes
+        ? `${priorNotes}\n${correctionNote}`
         : correctionNote;
 
       const { error } = await supabase
         .from('cashier_shifts')
         .update({
           banked_amount: newBanked,
+          total_cash_available: Math.round(shiftInflow * 100) / 100,
+          expected_cash_before_bank: expectedBeforeBank,
           counted_remaining_drawer_cash: newRemaining,
           closing_drawer_float: newRemaining,
           closing_float: newRemaining,
@@ -874,6 +877,8 @@ export default function CashReconciliationPage() {
             ? {
                 ...row,
                 banked_amount: newBanked,
+                total_cash_available: Math.round(shiftInflow * 100) / 100,
+                expected_cash_before_bank: expectedBeforeBank,
                 counted_remaining_drawer_cash: newRemaining,
                 closing_drawer_float: newRemaining,
                 closing_float: newRemaining,

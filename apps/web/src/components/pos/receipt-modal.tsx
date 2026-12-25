@@ -606,10 +606,10 @@ export function ReceiptModal({
                     <span>Subtotal:</span>
                     <span>{formatCurrency(Number(effectiveSale?.subtotal || 0))}</span>
                   </div>
-                  {Number(effectiveSale?.discountAmount || 0) > 0 && (
+                  {Number(effectiveSale?.discountAmount || (effectiveSale as any)?.discount_amount || 0) > 0 && (
                     <div className="flex justify-between text-black font-extrabold">
                       <span>Total Savings / Discount:</span>
-                      <span>-{formatCurrency(Number(effectiveSale?.discountAmount))}</span>
+                      <span>-{formatCurrency(Number(effectiveSale?.discountAmount || (effectiveSale as any)?.discount_amount || 0))}</span>
                     </div>
                   )}
                   {Number(effectiveSale?.taxAmount || 0) > 0 && (
@@ -777,10 +777,10 @@ export function ReceiptModal({
                   <span>{formatCurrency(Number(effectiveSale?.subtotal || 0))}</span>
                 </div>
 
-                {Number(effectiveSale?.discountAmount || 0) > 0 && (
+                {Number(effectiveSale?.discountAmount || (effectiveSale as any)?.discount_amount || 0) > 0 && (
                   <div className="flex justify-between text-black font-extrabold">
                     <span>Discount</span>
-                    <span>-{formatCurrency(Number(effectiveSale?.discountAmount))}</span>
+                    <span>-{formatCurrency(Number(effectiveSale?.discountAmount || (effectiveSale as any)?.discount_amount || 0))}</span>
                   </div>
                 )}
 

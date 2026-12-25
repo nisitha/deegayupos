@@ -355,10 +355,12 @@ export class PrinterBridge {
             <span>Subtotal:</span>
             <span>${currency} ${Number(sale.subtotal).toFixed(2)}</span>
           </div>
-          ${sale.discountAmount && Number(sale.discountAmount) > 0
-          ? `<div class="row bold" style="font-size: ${paperWidth === '58mm' ? '12px' : '14px'};"><span>Discount:</span><span>-${currency} ${Number(sale.discountAmount).toFixed(2)}</span></div>`
-          : ''
-        }
+          ${(() => {
+          const headerDiscount = Number(sale.discountAmount || (sale as any).discount_amount || 0);
+          return headerDiscount > 0
+            ? `<div class="row bold" style="font-size: ${paperWidth === '58mm' ? '12px' : '14px'};"><span>Discount:</span><span>-${currency} ${headerDiscount.toFixed(2)}</span></div>`
+            : '';
+        })()}
           ${sale.taxAmount && Number(sale.taxAmount) > 0
           ? `<div class="row bold" style="font-size: ${paperWidth === '58mm' ? '12px' : '14px'};"><span>Tax (VAT):</span><span>${currency} ${Number(sale.taxAmount).toFixed(2)}</span></div>`
           : ''

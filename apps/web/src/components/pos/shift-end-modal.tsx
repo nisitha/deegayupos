@@ -2602,6 +2602,15 @@ export function ShiftEndModal({
                         </span>
                       </label>
                     )}
+                    {(isBankDepositExceeding || !isBankDepositValid || (isZeroBillShift && !confirmZeroBillClose)) && (
+                      <p className="text-[11px] font-semibold text-rose-600 text-right max-w-md">
+                        {isBankDepositExceeding
+                          ? `Blocked: Bank deposit (${bankDepositAmount.toFixed(2)}) exceeds counted drawer cash (${totalDrawerCashCounted.toFixed(2)}).`
+                          : !isBankDepositValid
+                            ? 'Blocked: Enter a valid bank deposit amount (0 or up to counted drawer cash).'
+                            : 'Blocked: Check the 0 POS Bills confirmation box above to close this shift.'}
+                      </p>
+                    )}
                     <button
                       type="button"
                       onClick={() => setIsConfirmLockOpen(true)}
