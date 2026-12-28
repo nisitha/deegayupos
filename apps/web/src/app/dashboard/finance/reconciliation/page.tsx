@@ -870,6 +870,90 @@ export default function CashReconciliationPage() {
 
       if (error) throw error;
 
+      // Keep shift_financial_adjustments in sync when status is null/'pending' (never touch deducted/deferred/waived)
+      try {
+        const { data: existingAdj, error: adjFetchErr } = await supabase
+          .from('shift_financial_adjustments')
+          .select('id, status, employee_id, employee_name, branch_id, shift_number, adjustment_date, adjustment_type, amount')
+          .eq('shift_id', sh.id)
+          .maybeSingle();
+
+        if (adjFetchErr) {
+          alert(`Banked amount saved, but could not load linked payroll adjustment: ${adjFetchErr.message}`);
+        } else {
+          const adjStatus = (existingAdj?.status || 'pending').toLowerCase();
+          if (existingAdj && adjStatus !== 'pending') {
+            alert(
+              `Banked amount saved, but the linked payroll adjustment was left unchanged because its status is already '${existingAdj.status}'.`
+            );
+          } else {
+            const roundedVariance = Math.round(newVariance * 100) / 100;
+            if (Math.abs(roundedVariance) < 0.01) {
+              if (existingAdj?.id) {
+                const { error: delErr } = await supabase
+                  .from('shift_financial_adjustments')
+                  .delete()
+                  .eq('id', existingAdj.id);
+                if (delErr) {
+                  alert(`Banked amount saved, but failed to clear balanced payroll adjustment: ${delErr.message}`);
+                }
+              }
+            } else {
+              const adjType = roundedVariance < 0 ? 'salary_deduction' : 'extra_income';
+              const adjAmt = Math.abs(roundedVariance);
+              const adjDate =
+                existingAdj?.adjustment_date ||
+                sh.shift_date ||
+                new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Colombo' }).format(new Date());
+              const empId = existingAdj?.employee_id || sh.cashier_id || null;
+              const empName = existingAdj?.employee_name || sh.cashier_name || 'Cashier';
+              const branchId = existingAdj?.branch_id || sh.branch_id || null;
+              const shiftNumber = existingAdj?.shift_number ?? sh.shift_number ?? 1;
+              const adjNote = `Cashier Shift drawer ${adjType === 'salary_deduction' ? 'shortage' : 'excess'} of LKR ${adjAmt.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} on ${adjDate}. Cashier: ${empName}. (synced on banked edit)`;
+
+              if (existingAdj?.id) {
+                const { error: upErr } = await supabase
+                  .from('shift_financial_adjustments')
+                  .update({
+                    adjustment_date: adjDate,
+                    branch_id: branchId,
+                    employee_id: empId,
+                    employee_name: empName,
+                    shift_number: shiftNumber,
+                    adjustment_type: adjType,
+                    amount: adjAmt,
+                    notes: adjNote,
+                  })
+                  .eq('id', existingAdj.id);
+                if (upErr) {
+                  alert(`Banked amount saved, but failed to update payroll adjustment: ${upErr.message}`);
+                }
+              } else {
+                const { error: insErr } = await supabase
+                  .from('shift_financial_adjustments')
+                  .insert({
+                    adjustment_date: adjDate,
+                    branch_id: branchId,
+                    shift_id: sh.id,
+                    employee_id: empId,
+                    employee_name: empName,
+                    shift_number: shiftNumber,
+                    adjustment_type: adjType,
+                    amount: adjAmt,
+                    status: 'pending',
+                    notes: adjNote,
+                  });
+                if (insErr) {
+                  alert(`Banked amount saved, but failed to create payroll adjustment: ${insErr.message}`);
+                }
+              }
+            }
+          }
+        }
+      } catch (adjErr: any) {
+        alert(`Banked amount saved, but payroll adjustment sync encountered an error: ${adjErr?.message || adjErr}`);
+      }
+
       setWorksheetData((prev: any) => ({
         ...prev,
         shifts: (prev.shifts || []).map((row: any) =>
