@@ -488,52 +488,8 @@ export function ShiftEndModal({
     return Math.round((totalDrawerCashCounted - expectedCash) * 100) / 100;
   }, [totalDrawerCashCounted, expectedCash]);
 
-  useEffect(() => {
-    if (!isOpen || !activeShift?.id || !activeShift?.branchId || !activeShift?.startedAt) return;
-    let cancelled = false;
-    (async () => {
-      try {
-        const { data: soldRows } = await supabase
-          .from('sale_items')
-          .select('quantity, unit_price, products!inner(sku, retail_price), sales!inner(branch_id, created_at, status)')
-          .eq('sales.branch_id', activeShift.branchId)
-          .gte('sales.created_at', activeShift.startedAt)
-          .neq('sales.status', 'VOIDED')
-          .in('products.sku', ['SKU-1805', 'SKU-108', 'SKU-3268', 'SKU-105', 'SKU-3252', 'SKU-3325', 'SKU-3321', 'SKU-3377']);
-
-        if (cancelled || !soldRows || soldRows.length === 0) return;
-
-        const qtyBySku: Record<string, number> = {};
-        for (const r of soldRows as any[]) {
-          const prod = Array.isArray(r.products) ? r.products[0] : r.products;
-          let sku = prod?.sku || '';
-          if (sku === 'SKU-3321') sku = 'SKU-3325';
-          if (!sku) continue;
-          const unitRate = Number(prod?.retail_price || 250);
-          const itemPrice = Number(r.unit_price || 0);
-          const multiplier = unitRate > 0 && itemPrice >= unitRate * 20 ? 25 : 1;
-          qtyBySku[sku] = (qtyBySku[sku] || 0) + Number(r.quantity || 0) * multiplier;
-        }
-
-        setModakaRows((prev) =>
-          prev.map((row) => {
-            const posQty = qtyBySku[row.productSku || ''] || 0;
-            if (posQty <= 0) return row;
-            const nextSold = Math.max(row.soldQty || 0, posQty);
-            return {
-              ...row,
-              soldQty: nextSold,
-            };
-          })
-        );
-      } catch (err) {
-        console.warn('[ShiftEndModal] Special stock POS sync note:', err);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [isOpen, activeShift?.id, activeShift?.branchId, activeShift?.startedAt]);
+  // Note: POS-sold special items are kept separate from manual modakaRows[i].soldQty
+  // so counter stock counts (e.g., 9 or 23) are never overwritten by POS 25-pack bulk sales.
 
   useEffect(() => {
     if (isOpen) {
@@ -1303,6 +1259,29 @@ export function ShiftEndModal({
                               </span>
                             </div>
                           </div>
+
+                          {posBulkSpecialSalesTotal > 0 && (
+                            <div className="mt-2 rounded-lg bg-indigo-50/60 border border-indigo-200/80 px-3 py-2 text-[11px] space-y-1">
+                              <div className="flex items-center justify-between text-slate-700 font-semibold">
+                                <span>POS Regular Cash:</span>
+                                <span className="font-mono tabular-nums">
+                                  LKR {Math.max(0, Math.round((declaredShiftSale - posBulkSpecialSalesTotal) * 100) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                </span>
+                              </div>
+                              <div className="flex items-center justify-between text-indigo-900 font-bold">
+                                <span>POS Special Items (Cash, net after bill discounts):</span>
+                                <span className="font-mono tabular-nums">
+                                  LKR {posBulkSpecialSalesTotal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                </span>
+                              </div>
+                              <div className="flex items-center justify-between text-purple-900 font-semibold border-t border-indigo-200/60 pt-1">
+                                <span>Counter Special Stock (Modaka):</span>
+                                <span className="font-mono tabular-nums">
+                                  LKR {modakaSalesTotal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                </span>
+                              </div>
+                            </div>
+                          )}
 
                           {/* Owner Bills Notice in Step 03 */}
                           {(() => {
@@ -2098,6 +2077,29 @@ export function ShiftEndModal({
                               </span>
                             </div>
                           </div>
+
+                          {posBulkSpecialSalesTotal > 0 && (
+                            <div className="mt-2 rounded-lg bg-indigo-50/60 border border-indigo-200/80 px-3 py-2 text-[11px] space-y-1">
+                              <div className="flex items-center justify-between text-slate-700 font-semibold">
+                                <span>POS Regular Cash:</span>
+                                <span className="font-mono tabular-nums">
+                                  LKR {Math.max(0, Math.round((declaredShiftSale - posBulkSpecialSalesTotal) * 100) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                </span>
+                              </div>
+                              <div className="flex items-center justify-between text-indigo-900 font-bold">
+                                <span>POS Special Items (Cash, net after bill discounts):</span>
+                                <span className="font-mono tabular-nums">
+                                  LKR {posBulkSpecialSalesTotal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                </span>
+                              </div>
+                              <div className="flex items-center justify-between text-purple-900 font-semibold border-t border-indigo-200/60 pt-1">
+                                <span>Counter Special Stock (Modaka):</span>
+                                <span className="font-mono tabular-nums">
+                                  LKR {modakaSalesTotal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                </span>
+                              </div>
+                            </div>
+                          )}
 
                           {/* Owner Bills Notice in Step 03 */}
                           {(() => {

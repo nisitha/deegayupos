@@ -5433,10 +5433,8 @@ export const shiftsApi = {
           ? payload.declaredShiftSale
           : posCash
       );
-      // Double-counting prevention: POS bulk special sales are already counted in systemPosCashSales
-      const posBulkSpecialSalesTotal = Number(payload.posBulkSpecialSalesTotal || 0);
-      const counterRetailSpecialSales = Math.max(0, modakaTotalAmount - posBulkSpecialSalesTotal);
-      const totalCashInflow = Math.round((openingFloat + systemPosCashSales + counterRetailSpecialSales) * 100) / 100;
+      // Additive cash inflow: openingFloat + systemPosCashSales + modakaTotalAmount (matches f34ace9 & shift-end-modal.tsx)
+      const totalCashInflow = Math.round((openingFloat + systemPosCashSales + modakaTotalAmount) * 100) / 100;
 
       const goodsPurchasedPaid = Number(payload.goodsPurchasedPaid || 0);
       const otherExpenses = Number(payload.otherExpenses || 0);
@@ -6108,7 +6106,7 @@ export const shiftsApi = {
         }
       });
 
-      // Special item 25-pack bulk POS sales analysis to avoid double-counting in shift reconciliation
+      // Special item POS sales analysis (prorated by bill net cash applied after bill-level discounts & non-cash splits)
       let posBulkSpecialSalesTotal = 0;
       const posBulkSpecialUnitsMap: Record<string, { packs: number; units: number; amount: number }> = {};
 
@@ -6120,20 +6118,33 @@ export const shiftsApi = {
             .select('sale_id, product_id, product_name, quantity, unit_price, subtotal')
             .in('sale_id', matchingSaleIds);
 
+          const billNetCashById = new Map<string, number>();
+          const billSumSubtotalsById = new Map<string, number>();
+          for (const b of bills as any[]) {
+            billNetCashById.set(b.id, Math.max(0, Number(b.cashAmount ?? b.netCash ?? 0)));
+          }
+          for (const item of shiftSaleItems || []) {
+            const lineAmt = Number((item as any).subtotal ?? (Number((item as any).quantity || 0) * Number((item as any).unit_price || 0)));
+            billSumSubtotalsById.set((item as any).sale_id, (billSumSubtotalsById.get((item as any).sale_id) || 0) + lineAmt);
+          }
+
           (shiftSaleItems || []).forEach((item: any) => {
             const pName = String(item.product_name || '');
             const isBulk = pName.includes('(25-Pack Bulk)') || pName.includes('25-Pack');
             if (isBulk && item.product_id) {
               const packs = Number(item.quantity || 1);
               const units = packs * 25;
-              const amt = Number(item.subtotal ?? (packs * Number(item.unit_price || 0)));
+              const rawAmt = Number(item.subtotal ?? (packs * Number(item.unit_price || 0)));
+              const sumSub = billSumSubtotalsById.get(item.sale_id) || 0;
+              const billCash = billNetCashById.get(item.sale_id) || 0;
+              const netCashAmt = sumSub > 0 && billCash > 0 ? rawAmt * Math.min(1, billCash / sumSub) : 0;
 
-              posBulkSpecialSalesTotal += amt;
+              posBulkSpecialSalesTotal += netCashAmt;
               const prevEntry = posBulkSpecialUnitsMap[item.product_id] || { packs: 0, units: 0, amount: 0 };
               posBulkSpecialUnitsMap[item.product_id] = {
                 packs: prevEntry.packs + packs,
                 units: prevEntry.units + units,
-                amount: prevEntry.amount + amt,
+                amount: prevEntry.amount + netCashAmt,
               };
             }
           });
