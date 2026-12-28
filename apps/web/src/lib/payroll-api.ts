@@ -1609,7 +1609,8 @@ export const payrollRunsApi = {
     try {
       const { data, error } = await supabase
         .from('shift_financial_adjustments')
-        .select('id, adjustment_date, amount, notes, employee_name, status')
+        .select('id, adjustment_date, amount, notes, employee_name, status, adjustment_type')
+        .eq('adjustment_type', 'salary_deduction')
         .ilike('employee_name', `%${employeeName.trim()}%`)
         .gte('adjustment_date', startDate)
         .lt('adjustment_date', nextMonth);
@@ -1618,12 +1619,17 @@ export const payrollRunsApi = {
         return { totalShortage: 0, records: [] };
       }
 
-      const matching = data.filter((row: any) => row.status !== 'deducted' && row.status !== 'waived');
-      const totalShortage = matching.reduce((sum: number, r: any) => sum + Math.abs(Number(r.amount || 0)), 0);
+      const matching = data.filter(
+        (row: any) =>
+          row.adjustment_type === 'salary_deduction' &&
+          (row.status || 'pending') === 'pending' &&
+          Number(row.amount || 0) > 0
+      );
+      const totalShortage = matching.reduce((sum: number, r: any) => sum + Number(r.amount || 0), 0);
       const records = matching.map((r: any) => ({
         id: r.id,
         date: String(r.adjustment_date).split('T')[0] || String(r.adjustment_date || ''),
-        amount: Math.abs(Number(r.amount || 0)),
+        amount: Number(r.amount || 0),
         notes: r.notes || undefined,
       }));
 
