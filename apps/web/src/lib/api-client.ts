@@ -4659,7 +4659,12 @@ export const shiftsApi = {
       });
 
       if (entriesToInsert.length > 0) {
-        await supabase.from('shift_modaka_entries').insert(entriesToInsert);
+        const { data: openings } = await supabase.from('shift_modaka_entries').insert(entriesToInsert).select('product_id, opening_qty');
+        // Reflect approved physical counts applied by the opening trigger.
+        for (const row of openings ?? []) {
+          prevClosingMap.set(row.product_id, Number(row.opening_qty));
+          branchStockMap.set(row.product_id, Number(row.opening_qty));
+        }
       }
 
       const formattedEntries: ShiftModakaEntryDto[] = activeConfigs.map((cfg) => {

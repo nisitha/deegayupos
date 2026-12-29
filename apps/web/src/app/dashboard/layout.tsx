@@ -56,6 +56,10 @@ function DashboardShell({ children }: { children: React.ReactNode }) {
       return false;
     }
 
+    if (pathname?.replace(/\/$/, '') === '/dashboard/inventory/stocktake') {
+      return !selectedBranchId || !assignedBranchIds?.includes(selectedBranchId);
+    }
+
     // 1. POS Terminal is allowed
     if (pathname === '/dashboard/pos' || pathname?.startsWith('/dashboard/pos')) {
       return false;
@@ -82,7 +86,7 @@ function DashboardShell({ children }: { children: React.ReactNode }) {
 
     // All other administrative, overview & financial routes are strictly restricted for STAFF
     return true;
-  }, [authChecked, isTenantLoading, isOwner, grnBranchIds, selectedBranchId, pathname]);
+  }, [authChecked, isTenantLoading, isOwner, assignedBranchIds, grnBranchIds, selectedBranchId, pathname]);
 
   // Enforce Route Guard: redirect unauthorized staff to /dashboard/pos
   useEffect(() => {

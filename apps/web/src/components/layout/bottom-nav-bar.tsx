@@ -9,7 +9,7 @@ import {
   Package,
   Users,
   Grid,
-  Banknote,
+
   LayoutGrid,
   ClipboardCheck,
   Bell,
@@ -75,10 +75,10 @@ export function BottomNavBar({ onOpenMoreActions }: BottomNavBarProps) {
       isActive: pathname === '/dashboard/pos',
     },
     {
-      name: 'Reconciliation',
-      href: '/dashboard/finance/reconciliation',
-      icon: Banknote,
-      isActive: pathname.startsWith('/dashboard/finance/reconciliation'),
+      name: 'Count',
+      href: '/dashboard/inventory/stocktake',
+      icon: ClipboardCheck,
+      isActive: pathname.startsWith('/dashboard/inventory/stocktake'),
     },
     {
       name: 'Overview',

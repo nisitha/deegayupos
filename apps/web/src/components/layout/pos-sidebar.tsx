@@ -65,6 +65,7 @@ const MENU_SECTIONS: SidebarMenuSection[] = [
       { name: 'Sales & Bills', href: '/dashboard/orders', icon: Receipt },
       { name: 'Catalog', href: '/dashboard/products', icon: Package },
       { name: 'Branch Inventory', href: '/dashboard/inventory', icon: Boxes },
+      { name: 'Stock Count', href: '/dashboard/inventory/stocktake', icon: ClipboardCheck },
       { name: 'Stock Transfers', href: '/dashboard/transfers', icon: ArrowLeftRight },
       { name: 'Suppliers (94)', href: '/dashboard/suppliers', icon: Truck },
       { name: 'Purchases & GRN', href: '/dashboard/purchases', icon: ClipboardCheck },
@@ -236,6 +237,7 @@ export function PosSidebar() {
         title: 'OPERATIONS',
         items: [
           { name: 'POS Terminal', href: '/dashboard/pos', icon: Layers, badge: 'POS' },
+          { name: 'Stock Count', href: '/dashboard/inventory/stocktake', icon: ClipboardCheck },
           { name: 'Stock Transfers', href: '/dashboard/transfers', icon: ArrowLeftRight, badge: 'Transfer' },
           ...(hasGrnAccess
             ? [
