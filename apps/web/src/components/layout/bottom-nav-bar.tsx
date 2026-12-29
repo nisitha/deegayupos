@@ -30,7 +30,7 @@ interface NavItem {
 
 export function BottomNavBar({ onOpenMoreActions }: BottomNavBarProps) {
   const pathname = usePathname();
-  const { isOwner, grnBranchIds } = useTenantBranch();
+  const { user, isOwner, grnBranchIds } = useTenantBranch();
   const hasGrnAccess = isOwner || (Array.isArray(grnBranchIds) && grnBranchIds.length > 0);
 
   const ownerItems: NavItem[] = [
@@ -58,6 +58,7 @@ export function BottomNavBar({ onOpenMoreActions }: BottomNavBarProps) {
       icon: Users,
       isActive: pathname.startsWith('/dashboard/customers'),
     },
+    ...(user?.role === 'OWNER' ? [{ name: 'Count', href: '/dashboard/inventory/stocktake', icon: ClipboardCheck, isActive: pathname.startsWith('/dashboard/inventory/stocktake') }] : []),
     {
       name: 'More',
       href: '/dashboard/settings',
@@ -73,12 +74,6 @@ export function BottomNavBar({ onOpenMoreActions }: BottomNavBarProps) {
       href: '/dashboard/pos',
       icon: Store,
       isActive: pathname === '/dashboard/pos',
-    },
-    {
-      name: 'Count',
-      href: '/dashboard/inventory/stocktake',
-      icon: ClipboardCheck,
-      isActive: pathname.startsWith('/dashboard/inventory/stocktake'),
     },
     {
       name: 'Overview',

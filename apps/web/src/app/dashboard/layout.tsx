@@ -16,6 +16,7 @@ function DashboardShell({ children }: { children: React.ReactNode }) {
   const [authChecked, setAuthChecked] = useState(false);
   const {
     isOwner,
+    user,
     grnBranchIds,
     selectedBranchId,
     assignedBranchIds,
@@ -52,13 +53,11 @@ function DashboardShell({ children }: { children: React.ReactNode }) {
 
   // Determine if active route is restricted for current staff session (Strict Financial Blind Mode)
   const isRestrictedForStaff = useMemo(() => {
-    if (!authChecked || isTenantLoading || isOwner) {
-      return false;
-    }
-
+    if (!authChecked || isTenantLoading) return false;
     if (pathname?.replace(/\/$/, '') === '/dashboard/inventory/stocktake') {
-      return !selectedBranchId || !assignedBranchIds?.includes(selectedBranchId);
+      return !isOwner || user?.role !== 'OWNER';
     }
+    if (isOwner) return false;
 
     // 1. POS Terminal is allowed
     if (pathname === '/dashboard/pos' || pathname?.startsWith('/dashboard/pos')) {
@@ -86,7 +85,7 @@ function DashboardShell({ children }: { children: React.ReactNode }) {
 
     // All other administrative, overview & financial routes are strictly restricted for STAFF
     return true;
-  }, [authChecked, isTenantLoading, isOwner, assignedBranchIds, grnBranchIds, selectedBranchId, pathname]);
+  }, [authChecked, isTenantLoading, isOwner, user?.role, grnBranchIds, selectedBranchId, pathname]);
 
   // Enforce Route Guard: redirect unauthorized staff to /dashboard/pos
   useEffect(() => {

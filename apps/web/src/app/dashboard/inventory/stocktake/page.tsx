@@ -37,6 +37,8 @@ type Item = {
   batchQty: number | null;
 };
 type Sheet = {
+  ownerWorkflow: boolean;
+  excluded: string[];
   started: string;
   submittedBy: string;
   approvedBy: string;
@@ -52,11 +54,11 @@ type Queue = Record<string, Edit>;
 const message = (e: unknown) => (e as Error)?.message || 'Connection failed. Please retry.';
 const label = (s: string) =>
   s === 'COMMITTED'
-    ? 'Approved'
+    ? 'Stock updated'
     : s === 'SUBMITTED'
-      ? 'Awaiting approval'
+      ? 'Earlier count'
       : s === 'IN_PROGRESS'
-        ? 'Counting'
+        ? 'Draft'
         : 'Cancelled';
 const makeEdit = (r: Item): Edit => ({
   qty: String(r.qty ?? ''),
@@ -65,7 +67,7 @@ const makeEdit = (r: Item): Edit => ({
   revision: r.revision,
   notes: r.notes || '',
 });
-const mismatch = (r: Item) => r.batchQty != null && r.batchQty !== r.system;
+const mismatch = (r: Item) => r.batches > 1 || (r.batchQty != null && r.batchQty !== r.system);
 const weighted = (r: Item) => ['g', 'ml'].includes(r.unit);
 const diff = (r: Item) => (r.qty == null ? 0 : Number((r.qty - r.system).toFixed(3)));
 const format = (n: number) => n.toLocaleString('en-LK', { maximumFractionDigits: 2 });
@@ -80,6 +82,7 @@ async function rpc<T>(actor: string, op: string, arg: object = {}): Promise<T> {
 export default function StockCount() {
   const { user, isLoading, selectedBranchId } = useTenantBranch();
   if (isLoading || !user) return <p>Checking access…</p>;
+  if (user.role !== 'OWNER') return null;
   return <Access key={user.id + selectedBranchId} actor={user.id} preferred={selectedBranchId} />;
 }
 function Access({ actor, preferred }: { actor: string; preferred: string | null }) {
@@ -91,6 +94,7 @@ function Access({ actor, preferred }: { actor: string; preferred: string | null 
       const { data } = await supabase.auth.getUser();
       if (data.user?.id !== actor) throw Error(login);
       const a = await rpc<{ owner: boolean; branches: Branch[] }>(actor, 'branches');
+      if (!a.owner) throw Error('Owner only');
       if (!a.branches.length) throw Error('No authorized branches. Contact the Owner.');
       set(a);
       choose(a.branches.find((b) => b.id === preferred)?.id || a.branches[0]!.id);
@@ -147,7 +151,7 @@ function Sessions({
     return (
       <Counter
         key={session}
-        {...{ actor, branch, owner, session }}
+        {...{ actor, branch, session }}
         name={current.name}
         exit={() => {
           open('');
@@ -179,19 +183,17 @@ function Sessions({
       <section>
         <h2>{current.name}</h2>
         <p>
-          Count shelf and counter stock once. Pause sales and stock movements, then close the shift
-          before final counts. Only Owner approval changes inventory.
+          Enter the quantities reported by your team. Save a draft now and update stock separately
+          after review.
         </p>
         <div className="pc-flex">
           {!active && (
             <button
               className="primary"
               disabled={busy}
-              onClick={() =>
-                confirm('Start a full count for ' + current.name + '?') && void load(true)
-              }
+              onClick={() => confirm('Start a draft for ' + current.name + '?') && void load(true)}
             >
-              Start branch count
+              Start count
             </button>
           )}
           <button disabled={busy} onClick={() => void load()}>
@@ -217,7 +219,7 @@ function Sessions({
                 </div>
                 <button onClick={() => open(s.id)}>
                   {s.status === 'IN_PROGRESS'
-                    ? 'Continue counting'
+                    ? 'Continue draft'
                     : owner && s.status === 'SUBMITTED'
                       ? 'Review'
                       : 'View'}
@@ -232,212 +234,170 @@ function Counter({
   branch,
   session,
   name,
-  owner,
   exit,
 }: {
   actor: string;
   branch: string;
   session: string;
   name: string;
-  owner: boolean;
   exit: () => void;
 }) {
-  const key = ['physical-v1', actor, branch, session].join(':');
   const [sheet, set] = useState<Sheet>(),
-    [busy, lock] = useState(false),
-    [saving, spin] = useState(false),
-    [error, fail] = useState(''),
-    [pending, show] = useState<Queue>({});
+    [busy, lock] = useState(true),
+    [pending, edit] = useState<Queue>({});
+  const [error, fail] = useState(''),
+    [notice, say] = useState(''),
+    [review, showReview] = useState(false);
   const [term, search] = useState(''),
     [filter, select] = useState('All'),
     [letter, jump] = useState(''),
     [page, go] = useState(0),
     [extras, found] = useState<Item[]>([]);
-  const queue = useRef<Queue>({}),
-    running = useRef(false),
-    version = useRef(''),
-    timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const running = useRef(false);
   const call = <T,>(op: string, args: object = {}) =>
     rpc<T>(actor, op, { branch, session, ...args });
-  const editable = sheet?.status === 'IN_PROGRESS',
-    review = owner && sheet?.status === 'SUBMITTED';
-  function persist(q: Queue) {
-    queue.current = q;
-    show(q);
-    try {
-      if (Object.keys(q).length) localStorage.setItem(key, JSON.stringify(q));
-      else localStorage.removeItem(key);
-    } catch {
-      fail('Device storage unavailable. Stay here until all changes sync.');
-    }
-  }
-  async function refresh() {
-    const s = await call<Sheet>('read');
-    version.current = s.version;
-    set(s);
+  const draft = sheet?.status === 'IN_PROGRESS',
+    legacy = sheet?.status === 'SUBMITTED',
+    open = draft || legacy;
+  const count = Object.keys(pending).length,
+    blocked = busy || count > 0;
+  const rows = sheet?.rows || [];
+  const excluded = (r: Item) => (open ? mismatch(r) : sheet?.excluded.includes(r.id));
+  const eligible = rows.filter((r) => r.qty !== null && !excluded(r));
+  const changes = eligible.filter((r) => diff(r) !== 0);
+  const saved = rows.filter((r) => r.qty !== null).length;
+  const skipped = saved - eligible.length;
+  const stale = rows.filter((r) => r.stale);
+  const needsRecount = stale.some((r) => r.qty !== null);
+  const editable = draft && !review;
+  const total = changes.reduce((sum, r) => sum + Math.round(diff(r) * r.cost * 100) / 100, 0);
+  function reset() {
+    go(0);
     found([]);
   }
-  useEffect(() => {
-    lock(true);
-    void refresh()
-      .then(() => {
-        const saved = JSON.parse(localStorage.getItem(key) || '{}') as Queue;
-        if (Object.keys(saved).length) {
-          persist(saved);
-          fail('Unsynced edits recovered. Check them and retry saving.');
-        }
-      })
-      .catch((e) => fail(message(e)))
-      .finally(() => lock(false));
-    const warn = (e: BeforeUnloadEvent) => {
-      if (Object.keys(queue.current).length) {
-        e.preventDefault();
-        e.returnValue = true;
-      }
-    };
-    const online = () => {
-      if (Object.keys(queue.current).length) void flush();
-    };
-    window.addEventListener('beforeunload', warn);
-    window.addEventListener('online', online);
-    return () => {
-      clearTimeout(timer.current);
-      window.removeEventListener('beforeunload', warn);
-      window.removeEventListener('online', online);
-    };
-  }, [key]);
-  async function flush() {
-    if (running.current) return;
+  function clear() {
+    search('');
+    select('All');
+    jump('');
+    reset();
+  }
+  function move(n: number) {
+    go(n);
+    document.querySelector('.pc-tools')?.scrollIntoView();
+  }
+  async function run(op: string, args: object = {}, question = '') {
+    if (running.current || (question && !confirm(question))) return;
     running.current = true;
-    spin(true);
+    lock(true);
     fail('');
+    say('');
     try {
-      while (true) {
-        const id = Object.keys(queue.current)[0];
-        if (!id) break;
-        const d = queue.current[id]!;
-        if (d.qty !== '' && Number(d.qty) > 9999999)
-          throw Error('Count exceeds 9,999,999 units. Check the Unsynced filter.');
-        if (!navigator.onLine) throw Error('Offline · changes on this device only');
+      if (op === 'find') {
+        const matches = await call<Item[]>('find', { term });
+        found(matches);
+        if (!matches.length) say('No other products found.');
+        return;
+      }
+      const changes = Object.entries(pending).map(([id, d]) => {
         const qty = d.qty === '' ? null : Number(d.qty);
-        const result = await call<{ revision: number; version: string }>('save', {
+        const special = d.packs + d.loose !== '';
+        return {
           id,
           revision: d.revision,
           qty,
           notes: d.notes,
-          packs: qty == null || d.packs + d.loose === '' ? null : Number(d.packs),
-          loose: qty == null || d.packs + d.loose === '' ? null : Number(d.loose),
-        });
-        const next = { ...queue.current };
-        if (next[id] === d) delete next[id];
-        else if (next[id]) next[id] = { ...next[id]!, revision: result.revision };
-        persist(next);
-        if (!Object.keys(next).length) version.current = result.version;
-        set(
-          (old) =>
-            old && {
-              ...old,
-              rows: old.rows.map((r) =>
-                r.id !== id
-                  ? r
-                  : {
-                      ...r,
-                      qty,
-                      notes: d.notes,
-                      packs: d.packs === '' ? null : +d.packs,
-                      loose: d.loose === '' ? null : +d.loose,
-                      revision: result.revision,
-                      by: 'You',
-                    },
-              ),
-            },
-        );
+          packs: special ? Number(d.packs) : null,
+          loose: special ? Number(d.loose) : null,
+        };
+      });
+      if (op === 'save_draft') await call(op, { version: sheet?.version, changes });
+      else if (!['read', 'review'].includes(op))
+        await call(op, { version: sheet?.version, ...args });
+      const next = await call<Sheet>('read');
+      if (!next.ownerWorkflow)
+        throw Error('Owner workflow unavailable. Reload when the update is ready.');
+      if (op === 'save_draft') {
+        const lookup = new Map(next.rows.map((r) => [r.id, r]));
+        for (const change of changes) {
+          const row = lookup.get(change.id);
+          if (
+            !row ||
+            row.revision !== change.revision + 1 ||
+            row.qty !== change.qty ||
+            row.packs !== change.packs ||
+            row.loose !== change.loose ||
+            (row.notes || '') !== change.notes
+          )
+            throw Error('Save could not be verified. Reload to check the stored values.');
+        }
+        say('Draft saved and verified · inventory unchanged');
       }
+      if (op === 'finalize') {
+        if (next.status !== 'COMMITTED')
+          throw Error('Update could not be verified. Reload to check stock.');
+        say('Stock updated · ' + name + ' · ' + next.code);
+      }
+      set(next);
+      edit({});
+      showReview(op === 'review');
+      if (op !== 'save_draft') {
+        clear();
+        document.querySelector('.pc')?.scrollIntoView();
+      }
+      if (op === 'add') search(String(args && 'sku' in args ? args.sku : ''));
     } catch (e) {
       fail(message(e));
     } finally {
       running.current = false;
-      spin(false);
-    }
-  }
-  function change(r: Item, k: keyof Omit<Edit, 'revision'>, value: string) {
-    if (k !== 'notes' && !(weighted(r) ? /^(?:\d{1,7}(?:\.\d{0,3})?)?$/ : /^\d{0,7}$/).test(value))
-      return;
-    const d = { ...(queue.current[r.id] || makeEdit(r)), [k]: value };
-    if (r.unit === 'units')
-      d.qty = d.packs === '' && d.loose === '' ? '' : String(+d.packs * 25 + +d.loose);
-    persist({ ...queue.current, [r.id]: d });
-    clearTimeout(timer.current);
-    timer.current = setTimeout(() => void flush(), 650);
-  }
-  const count = Object.keys(pending).length;
-  async function action(op: string, question = '', args: object = {}) {
-    if (busy || saving || running.current) return;
-    if (question && !confirm(question)) return;
-    lock(true);
-    fail('');
-    try {
-      if (op === 'exit') {
-        exit();
-        return;
-      }
-      if (op === 'find') {
-        found(await call<Item[]>('find', { term }));
-        return;
-      }
-      if (op === 'submit' && (await call<Sheet>('read')).version !== version.current)
-        throw Error('Counts changed on another device. Refresh and review.');
-      if (op !== 'read')
-        await call(op, { version: version.current, submission: sheet?.submission, ...args });
-      await refresh();
-      if (op !== 'read') {
-        search('');
-        select('All');
-        jump('');
-        go(0);
-      }
-    } catch (e) {
-      fail(message(e));
-    } finally {
       lock(false);
     }
   }
-  const rows = sheet?.rows || [];
+  useEffect(() => {
+    void run('read');
+  }, [session]);
+  useEffect(() => {
+    if (!count) return;
+    const warn = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = true;
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [count]);
+  function change(r: Item, k: 'qty' | 'packs' | 'loose' | 'notes', value: string) {
+    if (k !== 'notes' && !(weighted(r) ? /^(?:\d{1,7}(?:\.\d{0,3})?)?$/ : /^\d{0,7}$/).test(value))
+      return;
+    const d = { ...(pending[r.id] || makeEdit(r)), [k]: value };
+    if (r.unit === 'units')
+      d.qty = d.packs === '' && d.loose === '' ? '' : String(+d.packs * 25 + +d.loose);
+    const next = { ...pending, [r.id]: d };
+    if (JSON.stringify(d) === JSON.stringify(makeEdit(r))) delete next[r.id];
+    edit(next);
+    say('');
+  }
   const filtered = useMemo(
     () =>
       rows.filter(
         (r) =>
+          (!review || r.qty !== null) &&
           (!letter || r.name.trim().toUpperCase().startsWith(letter)) &&
           [r.name, r.sku, r.barcode, r.alias, r.batch]
             .join(' ')
             .toLowerCase()
             .includes(term.trim().toLowerCase()) &&
           (filter === 'All' ||
-            (filter === 'Pending' && r.qty == null) ||
-            (filter === 'Counted' && r.qty != null) ||
+            (filter === 'Blank' && r.qty === null) ||
+            (filter === 'Saved' && r.qty !== null) ||
             (filter === 'Zero' && r.qty === 0) ||
             (filter === 'Changed' && r.stale) ||
-            (filter === 'Flagged' && r.notes) ||
-            (filter === 'Unsynced' && pending[r.id]) ||
-            (filter === 'Variance' && (diff(r) || mismatch(r)))),
+            (filter === 'Unsaved' && pending[r.id]) ||
+            (filter === 'Variance' && diff(r) !== 0) ||
+            (filter === 'Excluded' && excluded(r))),
       ),
-    [rows, letter, term, filter, pending],
+    [rows, letter, term, filter, pending, review],
   );
-  const done = rows.filter((r) => r.qty != null).length,
-    stale = rows.filter((r) => r.stale).length;
   const last = Math.max(0, Math.ceil(filtered.length / 30) - 1),
     index = Math.min(page, last);
-  const blocked = busy || saving || count > 0;
-  const summary = rows.filter((r) => r.qty != null);
-  const gap = rows.filter(mismatch).length;
-  function reset() {
-    go(0);
-    found([]);
-  }
-  function move(n: number) {
-    go(n);
-    document.querySelector('.pc-tools')?.scrollIntoView();
-  }
   const pages = (
     <div className="pc-flex">
       <button disabled={!index} onClick={() => move(index - 1)}>
@@ -458,72 +418,63 @@ function Counter({
           <small>
             {sheet?.code} · {sheet && label(sheet.status)}
           </small>
-          <h1>{name} · Stock Count</h1>
+          <h1>
+            {name} · {review ? 'Review changes' : 'Stock Count'}
+          </h1>
         </div>
-        <button disabled={blocked} onClick={() => void action('exit')}>
-          Sessions
+        <button disabled={blocked} onClick={exit}>
+          Branches & history
         </button>
       </div>
       {sheet && (
         <>
           <p>
-            {new Date(sheet.started).toLocaleDateString('en-GB')}{' '}
-            {sheet.submittedBy && ' · Submitted by ' + sheet.submittedBy}{' '}
-            {sheet.approvedBy && ' · Approved by ' + sheet.approvedBy}
+            {saved} of {rows.length} saved · {rows.length - saved} blank ·{' '}
+            {new Date(sheet.started).toLocaleDateString('en-GB')}
           </p>
-          <div className="pc-flex">
-            <button disabled={blocked} onClick={() => report(sheet, name, false)}>
-              Print blank A4
-            </button>
-            {owner && (
-              <>
-                <button disabled={blocked} onClick={() => report(sheet, name, true)}>
-                  Print review
-                </button>
-                <button disabled={blocked} onClick={() => report(sheet, name, true, true)}>
-                  Export CSV
-                </button>
-              </>
-            )}
-          </div>
-          <progress max={rows.length} value={done} />
-          <strong>
-            {done} / {rows.length} counted · {rows.length - done} pending
-          </strong>
-          {sheet.openShift && (editable || review) && (
+          {legacy && (
             <p className="warning">
-              Shift open. Close it before approval. Recheck changed items after closing.
+              Earlier count by {sheet.submittedBy}.{' '}
+              <button disabled={busy} onClick={() => void run('resume')}>
+                Reopen draft
+              </button>
             </p>
           )}
-          {owner && (
+          {review && (
             <section>
-              <strong>
-                Variance at cost · LKR {format(summary.reduce((a, r) => a + diff(r) * r.cost, 0))}
-              </strong>
+              <h2>
+                {changes.length} stock changes · LKR {format(total)} at cost
+              </h2>
               <p>
-                {summary.filter((r) => diff(r) < 0).length} shortages ·{' '}
-                {summary.filter((r) => diff(r) > 0).length} excesses
+                {changes.filter((r) => diff(r) < 0).length} decreases ·{' '}
+                {changes.filter((r) => diff(r) > 0).length} increases ·{' '}
+                {eligible.length - changes.length} unchanged
               </p>
-              {!!gap && (
-                <p className="warning">
-                  {gap} batch balances differ from inventory. Check Variance before approval.
-                  Approval aligns single active batches to physical counts.
-                </p>
+              <p>
+                {rows.length - saved} blanks and {skipped} saved counts with batch issues will be
+                skipped. All eligible counts across all pages will be finalized.
+              </p>
+              {sheet.openShift && (
+                <p className="warning">Close the shift and reload before updating stock.</p>
               )}
             </section>
           )}
-          {!!stale && (
+          {stale.length > 0 && (
             <p className="warning">
-              {stale} items changed.{' '}
-              {editable ? (
+              {stale.length} items changed since counting started.{' '}
+              {draft && (
                 <button
                   disabled={blocked}
-                  onClick={() => void action('refresh', 'Clear only changed counts for recount?')}
+                  onClick={() =>
+                    void run(
+                      'refresh',
+                      {},
+                      'Reset changed lines only? Previously saved counts on those lines will be cleared for recount.',
+                    )
+                  }
                 >
-                  Reset changed items
+                  Reset changed lines
                 </button>
-              ) : (
-                'Owner recount required.'
               )}
             </p>
           )}
@@ -548,13 +499,11 @@ function Counter({
               >
                 {[
                   'All',
-                  'Pending',
-                  'Counted',
+                  ...(review ? [] : ['Blank', 'Saved', 'Unsaved']),
                   'Zero',
-                  'Flagged',
                   'Changed',
-                  'Unsynced',
-                  ...(owner ? ['Variance'] : []),
+                  'Variance',
+                  'Excluded',
                 ].map((f) => (
                   <option key={f}>{f}</option>
                 ))}
@@ -575,7 +524,7 @@ function Counter({
             </div>
           </div>
           {editable && term.trim().length >= 2 && (
-            <button disabled={blocked} onClick={() => void action('find')}>
+            <button disabled={blocked} onClick={() => void run('find')}>
               Find additional stock in catalogue
             </button>
           )}
@@ -584,7 +533,7 @@ function Counter({
               key={r.pid}
               disabled={blocked}
               onClick={() =>
-                void action('add', 'Add ' + r.name + ' to this count?', { pid: r.pid })
+                void run('add', { pid: r.pid, sku: r.sku }, 'Add ' + r.name + ' to this count?')
               }
             >
               + {r.name} · {r.sku}
@@ -629,13 +578,7 @@ function Counter({
                       {r.batch} {r.expiry}
                     </p>
                   )}
-                  {owner && (
-                    <p>
-                      System {r.system} · Δ {r.qty == null ? '—' : diff(r)} · LKR{' '}
-                      {format(diff(r) * r.cost)}{' '}
-                      {mismatch(r) && <strong> · Batch {r.batchQty}</strong>}
-                    </p>
-                  )}
+                  {excluded(r) && <strong className="warning">Excluded · batch discrepancy</strong>}
                   {editable ? (
                     <>
                       <div className="pc-fields">
@@ -651,10 +594,10 @@ function Counter({
                       </div>
                       <input
                         aria-label={'Notes ' + r.sku}
-                        disabled={busy}
+                        disabled={busy || r.stale}
                         value={d.notes}
                         maxLength={400}
-                        placeholder="Notes · damage, expiry, batch…"
+                        placeholder="Notes"
                         onChange={(e) => change(r, 'notes', e.target.value)}
                       />
                     </>
@@ -666,126 +609,114 @@ function Counter({
                       {r.notes}
                     </p>
                   )}
+                  <p>
+                    System {r.system} · Difference {r.qty === null || pending[r.id] ? '—' : diff(r)}{' '}
+                    {excluded(r)
+                      ? ' · No adjustment'
+                      : r.qty !== null && !pending[r.id]
+                        ? ' · LKR ' + format(diff(r) * r.cost)
+                        : ''}
+                  </p>
                   <small>
                     {r.stale
                       ? 'Stock changed'
                       : pending[r.id]
-                        ? 'Unsynced'
-                        : r.qty == null
-                          ? 'Pending'
+                        ? 'Unsaved'
+                        : r.qty === null
+                          ? 'Blank'
                           : 'Saved · ' + r.by}
                   </small>
-                  {review && (
-                    <button
-                      disabled={blocked}
-                      onClick={() =>
-                        void action(
-                          'recount',
-                          'Reopen for recount of ' + r.name + ' and all changed items?',
-                          { id: r.id },
-                        )
-                      }
-                    >
-                      Recount
-                    </button>
-                  )}
                 </section>
               );
             })}
           </div>
           {pages}
-          {owner && (review || editable) && (
-            <button
-              disabled={blocked}
-              onClick={() =>
-                void action('cancel', 'Cancel this count permanently without changing stock?')
-              }
-            >
-              Cancel session
-            </button>
-          )}
+          <details>
+            <summary>Print, export & session options</summary>
+            <div className="pc-flex">
+              <button disabled={blocked} onClick={() => report(sheet, name, false)}>
+                Print blank A4
+              </button>
+              <button disabled={blocked} onClick={() => report(sheet, name, true)}>
+                Print review
+              </button>
+              <button disabled={blocked} onClick={() => report(sheet, name, true, true)}>
+                Export CSV
+              </button>
+              {open && (
+                <button
+                  disabled={blocked}
+                  onClick={() =>
+                    void run('cancel', {}, 'Cancel this count without changing stock?')
+                  }
+                >
+                  Cancel session
+                </button>
+              )}
+            </div>
+          </details>
         </>
       )}
       <div className="pc-actions">
         {error && <p role="alert">{error}</p>}
         <div className="pc-flex">
-          <span aria-live="polite">
-            {busy
-              ? 'Loading…'
-              : saving
-                ? 'Saving…'
-                : count
-                  ? count + ' unsynced'
-                  : sheet
-                    ? 'Synced'
-                    : ''}
-          </span>
-          {count > 0 ? (
+          <span aria-live="polite">{busy ? 'Checking…' : count ? count + ' unsaved' : notice}</span>
+          <button
+            disabled={busy}
+            onClick={() =>
+              void run('read', {}, count ? 'Discard unsaved edits and reload the saved draft?' : '')
+            }
+          >
+            Reload
+          </button>
+          {editable && (
+            <button
+              className="primary"
+              disabled={busy || !count}
+              onClick={() => void run('save_draft')}
+            >
+              Save
+            </button>
+          )}
+          {open && !review && (
+            <button disabled={blocked || !saved} onClick={() => void run('review')}>
+              Review changes
+            </button>
+          )}
+          {review && (
             <>
-              <button disabled={saving || busy} onClick={() => void flush()}>
-                Save now
-              </button>
               <button
-                disabled={saving || busy}
+                disabled={busy}
                 onClick={() => {
-                  if (
-                    confirm('Discard all unsynced edits on this device and reload saved counts?')
-                  ) {
-                    persist({});
-                    void action('read');
-                  }
+                  clear();
+                  showReview(false);
                 }}
               >
-                Discard local edits
+                Back
               </button>
-            </>
-          ) : (
-            <>
-              <button disabled={blocked} onClick={() => void action('read')}>
-                Refresh
+              <button
+                className="primary"
+                disabled={blocked || needsRecount || sheet?.openShift || !eligible.length}
+                onClick={() =>
+                  void run(
+                    'finalize',
+                    { confirm: sheet?.code },
+                    'Update stock for ' +
+                      name +
+                      ' · ' +
+                      sheet?.code +
+                      '? ' +
+                      changes.length +
+                      ' changes. ' +
+                      (rows.length - saved) +
+                      ' blanks and ' +
+                      skipped +
+                      ' batch issues will be skipped. This closes the count and cannot be undone here.',
+                  )
+                }
+              >
+                Update stock
               </button>
-              {editable && (
-                <>
-                  <button disabled={blocked} onClick={() => void action('exit')}>
-                    Save & exit
-                  </button>
-                  <button
-                    className="primary"
-                    disabled={blocked || done !== rows.length || !!stale}
-                    onClick={() =>
-                      void action('submit', 'Submit ' + name + ' to Owner and lock editing?')
-                    }
-                  >
-                    Submit
-                  </button>
-                </>
-              )}
-              {review &&
-                (stale ? (
-                  <button
-                    disabled={blocked}
-                    onClick={() => void action('recount', 'Return changed items for recount?')}
-                  >
-                    Return for recount
-                  </button>
-                ) : (
-                  <button
-                    className="primary"
-                    disabled={blocked || sheet.openShift}
-                    onClick={() =>
-                      void action(
-                        'approve',
-                        'Approve ' +
-                          name +
-                          '? This updates live inventory and single active batches for the entire session. ' +
-                          gap +
-                          ' batch mismatches.',
-                      )
-                    }
-                  >
-                    Approve & update stock
-                  </button>
-                ))}
             </>
           )}
         </div>
@@ -793,7 +724,6 @@ function Counter({
     </>
   );
 }
-
 function report(sheet: Sheet, branch: string, review: boolean, csv = false) {
   const heads = [
     '#',
@@ -801,7 +731,7 @@ function report(sheet: Sheet, branch: string, review: boolean, csv = false) {
     'Product',
     'Unit',
     'Batch / expiry',
-    ...(review ? ['System', 'Count', 'Change', 'LKR', 'Staff'] : ['Count']),
+    ...(review ? ['System', 'Count', 'Change', 'LKR', 'Counted by', 'Result'] : ['Count']),
     'Notes',
   ];
   const lines = sheet.rows.map((r, i) => [
@@ -817,6 +747,12 @@ function report(sheet: Sheet, branch: string, review: boolean, csv = false) {
           r.qty === null ? '' : diff(r),
           r.qty === null ? '' : format(diff(r) * r.cost),
           r.by ?? '',
+          sheet.excluded.includes(r.id) ||
+          (['IN_PROGRESS', 'SUBMITTED'].includes(sheet.status) && mismatch(r))
+            ? 'Excluded'
+            : r.qty === null
+              ? 'Blank'
+              : 'Counted',
         ]
       : ['']),
     review ? r.notes || '' : '',
