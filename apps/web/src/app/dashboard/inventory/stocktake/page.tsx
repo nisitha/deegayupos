@@ -253,6 +253,15 @@ function Counter({
     [letter, jump] = useState(''),
     [page, go] = useState(0),
     [extras, found] = useState<Item[]>([]);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const focusAfterSave = useRef(false);
+  useEffect(() => {
+    if (!busy && focusAfterSave.current) {
+      focusAfterSave.current = false;
+      searchInput.current?.focus({ preventScroll: true });
+      searchInput.current?.scrollIntoView({ block: 'center' });
+    }
+  }, [busy, sheet]);
   const running = useRef(false);
   const call = <T,>(op: string, args: object = {}) =>
     rpc<T>(actor, op, { branch, session, ...args });
@@ -340,7 +349,11 @@ function Counter({
       set(next);
       edit({});
       showReview(op === 'review');
-      if (op !== 'save_draft') {
+      if (op === 'save_draft') {
+        search('');
+        reset();
+        focusAfterSave.current = true;
+      } else {
         clear();
         document.querySelector('.pc')?.scrollIntoView();
       }
@@ -481,6 +494,7 @@ function Counter({
           <div className="pc-tools">
             <div className="pc-flex">
               <input
+                ref={searchInput}
                 aria-label="Search"
                 placeholder="Name, SKU or barcode"
                 value={term}

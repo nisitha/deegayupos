@@ -12,6 +12,7 @@ const root = path.resolve('apps/web/out'),
     channel: process.env.TEST_BROWSER || 'chrome',
     headless: true,
   });
+  let rejectSave = true;
   let page,
     seen = [];
   async function open(role, width) {
@@ -83,6 +84,10 @@ const root = path.resolve('apps/web/out'),
       if (p === '/rest/v1/rpc/branch_count') {
         const { op, arg } = req.postDataJSON();
         seen.push(op);
+        if (op === 'save_draft' && rejectSave) {
+          rejectSave = false;
+          return send({ message: 'Synthetic save failure' }, 400);
+        }
         try {
           return await send(await rpc(op, arg));
         } catch (e) {
@@ -111,15 +116,27 @@ const root = path.resolve('apps/web/out'),
     await page.getByLabel('108 Packs × 25').fill('1');
     await page.getByLabel('108 Loose').fill('4');
     assert(!seen.includes('save_draft'));
+    const search = page.getByLabel('Search', { exact: true });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await btn('Save').click();
+    await page.getByText('Synthetic save failure').waitFor();
+    assert.equal(await search.inputValue(), '108');
+    assert.equal(await page.getByLabel('108 Loose').inputValue(), '4');
     await btn('Save').click();
     await page.getByText(/Draft saved and verified/).waitFor();
+    assert.equal(await search.inputValue(), '');
+    await page.waitForSelector('.pc-tools input:focus');
     await page.reload();
     await page.getByLabel('Branch', { exact: true }).selectOption(id(20));
     await btn('Continue draft').click();
     assert.equal(await page.getByLabel('108 Loose').inputValue(), '4');
+    await page.setViewportSize({ width: 1366, height: 844 });
+    await search.fill('108');
     await page.getByLabel('108 Loose').fill('5');
     await btn('Save').click();
     await page.getByText(/Draft saved and verified/).waitFor();
+    assert.equal(await search.inputValue(), '');
+    await page.waitForSelector('.pc-tools input:focus');
     for (const width of [360, 390, 430, 768, 1366]) {
       await page.setViewportSize({ width, height: 850 });
       assert(
