@@ -529,6 +529,10 @@ export default function CashReconciliationPage() {
   const [savingRemainingShift, setSavingRemainingShift] = useState<boolean>(false);
 
   const handleSaveOpeningFloat = async (sh: any) => {
+    if (sh.tally_status === 'unverified') {
+      alert('Record the physical remaining drawer count before correcting this estimated shift.');
+      return;
+    }
     const reason = editingOpeningReason.trim();
     if (!reason) {
       alert('Please enter a reason for editing the opening float.');
@@ -610,6 +614,10 @@ export default function CashReconciliationPage() {
   };
 
   const handleSaveDeclaredRemainingDrawer = async (sh: any) => {
+    if (!editingRemainingValue.trim() || !Number.isFinite(Number(editingRemainingValue)) || Number(editingRemainingValue) < 0) {
+      alert('Enter a valid physical cash count.');
+      return;
+    }
     const reason = editingRemainingReason.trim();
     if (!reason) {
       alert('Please enter a reason for editing the declared remaining drawer.');
@@ -637,6 +645,9 @@ export default function CashReconciliationPage() {
         .from('cashier_shifts')
         .update({
           counted_remaining_drawer_cash: newRemaining,
+          counted_drawer_cash: Math.round((newRemaining + Number(sh.banked_amount || 0)) * 100) / 100,
+          closing_float: newRemaining,
+          extra_income_amount: Math.max(0, newVariance),
           closing_drawer_float: newRemaining,
           cash_variance: newVariance,
           tally_status: newTallyStatus,
@@ -653,8 +664,8 @@ export default function CashReconciliationPage() {
         .from('cashier_shifts')
         .select('*')
         .eq('branch_id', sh.branch_id)
-        .gt('opened_at', sh.opened_at)
-        .order('opened_at', { ascending: true })
+        .gt('started_at', sh.started_at)
+        .order('started_at', { ascending: true })
         .limit(1);
 
       const nextShift = nextShifts?.[0];
@@ -747,6 +758,10 @@ export default function CashReconciliationPage() {
   };
 
   const handleSaveGoodsPurchased = async (sh: any) => {
+    if (sh.tally_status === 'unverified') {
+      alert('Record the physical remaining drawer count before correcting this estimated shift.');
+      return;
+    }
     const newGoods = Math.max(0, Math.round((parseFloat(editingGoodsValue) || 0) * 100) / 100);
     setSavingGoodsShift(true);
     try {
@@ -822,6 +837,10 @@ export default function CashReconciliationPage() {
   };
 
   const handleSaveBankedAmount = async (sh: any) => {
+    if (sh.tally_status === 'unverified') {
+      alert('Record the physical remaining drawer count before correcting this estimated shift.');
+      return;
+    }
     const newBanked = Math.max(0, Math.round((parseFloat(editingBankedValue) || 0) * 100) / 100);
     setSavingBankedShift(true);
     try {
@@ -1010,7 +1029,7 @@ export default function CashReconciliationPage() {
         String(a.started_at || '').localeCompare(String(b.started_at || ''))
       );
       totalOpeningFloat += Number(sorted[0]?.opening_float || 0);
-      const last = sorted[sorted.length - 1];
+      const last = [...sorted].reverse().find((s) => s.status === 'closed') ?? sorted[sorted.length - 1];
       totalCountedRemaining += Number(last?.counted_remaining_drawer_cash ?? last?.counted_drawer_cash ?? 0);
     }
     let totalPosCash = filteredShifts.reduce((sum, s) => sum + (s.pos_cash_sales || 0), 0);
@@ -1187,6 +1206,7 @@ export default function CashReconciliationPage() {
 
     const shifts = worksheetData.shifts || [];
     shifts.forEach((sh) => {
+      if (sh.tally_status === 'unverified') return; // No physical cash count yet.
       const shiftInflow = (sh.opening_float || 0) + (sh.pos_cash_sales || 0) + (sh.modaka_total_amount || 0);
       const shiftOutflow = (sh.goods_purchased_paid || 0) + (sh.other_expenses || 0) + (sh.banked_amount || 0);
       const countedDrawer = Number(sh.counted_remaining_drawer_cash ?? sh.counted_drawer_cash ?? 0);
@@ -1438,7 +1458,7 @@ export default function CashReconciliationPage() {
       const countedDrawer = sh.counted_remaining_drawer_cash || sh.counted_drawer_cash || 0;
       const expectedDrawer = (sh.expected_remaining_drawer_cash ?? (shiftInflow - (sh.goods_purchased_paid || 0) - (sh.other_expenses || 0) - (sh.banked_amount || 0))) || 0;
       const variance = sh.cash_variance !== undefined ? sh.cash_variance : (countedDrawer - expectedDrawer);
-      const varType = variance === 0 ? 'Balanced' : variance < 0 ? 'Shortage' : 'Excess';
+      const varType = sh.tally_status === 'unverified' ? 'Unverified' : variance === 0 ? 'Balanced' : variance < 0 ? 'Shortage' : 'Excess';
 
       const openedAtStr = sh.started_at
         ? new Date(sh.started_at).toLocaleString('en-LK', { timeZone: 'Asia/Colombo' })
@@ -2675,7 +2695,7 @@ export default function CashReconciliationPage() {
                               : 'bg-amber-500/20 text-amber-300 border-amber-500/40 shadow-sm'
                           }`}>
                             {sh.status === 'closed' ? (
-                              <span>Closed & Verified</span>
+                              <span>{sh.tally_status === 'unverified' ? 'Closed · Count required' : 'Closed & Verified'}</span>
                             ) : (
                               <>
                                 <span className="w-2 h-2 rounded-full bg-amber-400 animate-ping" />
@@ -2944,7 +2964,7 @@ export default function CashReconciliationPage() {
                             </span>
                           </div>
                           <div className="flex items-center justify-between gap-2">
-                            <span className="text-slate-300 font-semibold truncate">Declared Remaining Drawer (Float Carry):</span>
+                            <span className="text-slate-300 font-semibold truncate">{sh.tally_status === 'unverified' ? 'Estimated carry (count required)' : 'Declared Remaining Drawer (Float Carry)'}</span>
                             {isOwner && sh.status === 'closed' && editingRemainingShiftId === sh.id ? (
                               <div className="flex flex-wrap items-center justify-end gap-1.5">
                                 <input
@@ -2988,7 +3008,7 @@ export default function CashReconciliationPage() {
                                     type="button"
                                     onClick={() => {
                                       setEditingRemainingShiftId(sh.id);
-                                      setEditingRemainingValue(String(countedDrawer || 0));
+                                      setEditingRemainingValue(sh.tally_status === 'unverified' ? '' : String(countedDrawer || 0));
                                       setEditingRemainingReason('');
                                     }}
                                     className="px-1.5 py-0.5 text-[10px] font-semibold bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 rounded cursor-pointer"
@@ -3079,7 +3099,9 @@ export default function CashReconciliationPage() {
                             ? 'bg-rose-500/20 text-rose-300 border border-rose-500/30'
                             : 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
                         }`}>
-                          {Math.abs(variance) < 0.01 ? 'BALANCED • ZERO VARIANCE' : variance < 0 ? 'SHORTAGE' : 'EXCESS'}: {variance > 0 ? '+' : ''}LKR {variance.toLocaleString('en-LK', { minimumFractionDigits: 2 })}
+                          {sh.tally_status === 'unverified' ? 'UNVERIFIED · Estimated float only' : (
+                            <>{Math.abs(variance) < 0.01 ? 'BALANCED • ZERO VARIANCE' : variance < 0 ? 'SHORTAGE' : 'EXCESS'}: {variance > 0 ? '+' : ''}LKR {variance.toLocaleString('en-LK', { minimumFractionDigits: 2 })}</>
+                          )}
                         </span>
                       </div>
 
@@ -4572,7 +4594,7 @@ export default function CashReconciliationPage() {
                         <div className="col-span-2 flex items-center justify-between pt-1 border-t border-slate-800/60">
                           <span className="text-slate-500">Shift Variance:</span>
                           <div className={`font-bold ${Math.abs(shiftVar) < 0.01 ? 'text-emerald-400' : shiftVar < 0 ? 'text-rose-400' : 'text-cyan-400'}`}>
-                            {Math.abs(shiftVar) < 0.01 ? 'Balanced' : `LKR ${shiftVar.toLocaleString('en-LK', { minimumFractionDigits: 2 })}`}
+                            {s.tally_status === 'unverified' ? 'Count required' : Math.abs(shiftVar) < 0.01 ? 'Balanced' : `LKR ${shiftVar.toLocaleString('en-LK', { minimumFractionDigits: 2 })}`}
                           </div>
                         </div>
                         {s.previous_closing_float !== null && s.previous_closing_float !== undefined && (

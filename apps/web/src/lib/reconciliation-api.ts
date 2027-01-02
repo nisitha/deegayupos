@@ -592,9 +592,17 @@ export const reconciliationApi = {
         const expenses = Number(sh.other_expenses || 0);
         const banked = Number(sh.banked_amount || 0);
 
-        // Expected Remaining Drawer Cash: round2((opening + pos_cash + special) - (purchases + expenses + banked))
+        const isClosedVerified = sh.status === 'closed' && sh.tally_status !== 'unverified';
+        const storedExpectedRemaining = sh.expected_remaining_drawer_cash != null
+          ? Number(sh.expected_remaining_drawer_cash)
+          : (sh.expected_cash_before_bank != null ? Number(sh.expected_cash_before_bank) - banked : null);
+
+        // Expected Remaining Drawer Cash: trust authoritative stored value for closed shifts (already accounts for POS bulk deductions).
+        // Fall back to naive formula only for open or legacy rows missing stored expected columns.
         const expectedRemainingCash = Math.round(
-          ((openingF + posCash + specialStockAmt) - (goodsPaid + expenses + banked)) * 100
+          (isClosedVerified && storedExpectedRemaining != null && Number.isFinite(storedExpectedRemaining)
+            ? storedExpectedRemaining
+            : (openingF + posCash + specialStockAmt) - (goodsPaid + expenses + banked)) * 100
         ) / 100;
 
         // Cashier Declared Remaining Drawer: round2(closing_float)
@@ -602,23 +610,28 @@ export const reconciliationApi = {
           Number(sh.closing_float ?? sh.closing_drawer_float ?? sh.counted_remaining_drawer_cash ?? sh.counted_drawer_cash ?? 0) * 100
         ) / 100;
 
-        // Variance: round2(declared - expected)
-        const variance = sh.status === 'closed'
-          ? Math.round((declaredRemainingCash - expectedRemainingCash) * 100) / 100
+        // Variance: trust stored cash_variance for closed verified shifts; only recompute if missing.
+        const hasStoredVariance = sh.cash_variance != null && Number.isFinite(Number(sh.cash_variance));
+        const variance = isClosedVerified
+          ? Math.round((hasStoredVariance ? Number(sh.cash_variance) : (declaredRemainingCash - expectedRemainingCash)) * 100) / 100
           : 0;
 
         let tallyStatus = sh.tally_status || (sh.status === 'closed' ? 'balanced' : 'open');
         let salaryDeduction = Number(sh.salary_deduction_amount) || 0;
         let extraIncome = Number(sh.extra_income_amount) || 0;
 
-        if (sh.status === 'closed') {
+        if (isClosedVerified) {
           if (variance < -0.01) {
             tallyStatus = 'shortage';
-            salaryDeduction = Math.abs(variance);
+            if (!hasStoredVariance || sh.salary_deduction_amount == null) {
+              salaryDeduction = Math.abs(variance);
+            }
             extraIncome = 0;
           } else if (variance > 0.01) {
             tallyStatus = 'excess';
-            extraIncome = variance;
+            if (!hasStoredVariance || sh.extra_income_amount == null) {
+              extraIncome = variance;
+            }
             salaryDeduction = 0;
           } else {
             tallyStatus = 'balanced';

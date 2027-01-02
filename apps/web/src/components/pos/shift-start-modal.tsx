@@ -22,6 +22,7 @@ interface ShiftStartModalProps {
   cashierName: string;
   onConfirmSuccess: (confirmedOpeningFloat: number) => void;
   isOwner?: boolean;
+  phone?: boolean;
 }
 
 const SRI_LANKA_DENOMINATIONS = [
@@ -35,6 +36,8 @@ const SRI_LANKA_DENOMINATIONS = [
   { value: 10, label: 'Coins (Rs. 10, 5, 2, 1 Total)' },
 ];
 
+const PHONE_DENOMINATIONS = [...SRI_LANKA_DENOMINATIONS.slice(0, 7), ...[10, 5, 2, 1].map(value => ({value, label: "Rs. " + value + " coin"}))];
+
 export function ShiftStartModal({
   isOpen,
   activeShift,
@@ -42,6 +45,7 @@ export function ShiftStartModal({
   cashierName,
   onConfirmSuccess,
   isOwner,
+  phone = false,
 }: ShiftStartModalProps) {
   const [countedCashInput, setCountedCashInput] = useState<string>('');
   const [showDenomCounter, setShowDenomCounter] = useState<boolean>(false);
@@ -58,7 +62,9 @@ export function ShiftStartModal({
     }
     let isCancelled = false;
     const prefillFloat = activeShift?.openingFloat ? Number(activeShift.openingFloat) : 0;
-    if (prefillFloat > 0) {
+    if (phone) {
+      setCountedCashInput('');
+    } else if (prefillFloat > 0) {
       setCountedCashInput(prefillFloat.toString());
     } else if (activeShift?.branchId) {
       // Cross-date carry-forward: fetch the branch's most recently closed shift ordered by ended_at DESC NULLS LAST, created_at DESC LIMIT 1
@@ -100,19 +106,21 @@ export function ShiftStartModal({
     };
   }, [isOpen, activeShift?.id, activeShift?.branchId, activeShift?.openingFloat]);
 
+  const denominations = phone ? PHONE_DENOMINATIONS : SRI_LANKA_DENOMINATIONS;
+
   const denomSum = useMemo(() => {
-    return SRI_LANKA_DENOMINATIONS.reduce((acc, d) => {
+    return denominations.reduce((acc, d) => {
       const count = denomCounts[d.value] || 0;
       return acc + (d.value * count);
     }, 0);
-  }, [denomCounts]);
+  }, [denomCounts, denominations]);
 
   const handleDenomChange = (val: number, countStr: string) => {
     const count = parseInt(countStr, 10) || 0;
     const nextCounts = { ...denomCounts, [val]: Math.max(0, count) };
     setDenomCounts(nextCounts);
 
-    const newTotal = SRI_LANKA_DENOMINATIONS.reduce((acc, d) => {
+    const newTotal = denominations.reduce((acc, d) => {
       const c = nextCounts[d.value] || 0;
       return acc + (d.value * c);
     }, 0);
@@ -158,6 +166,66 @@ export function ShiftStartModal({
 
   if (!isOpen || !activeShift || isOwner) return null;
 
+  if (phone) {
+    const money = (v: number) => v.toLocaleString('en-LK', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    return (
+      <div data-testid="phone-shift-start" role="dialog" aria-modal="true" aria-labelledby="phone-shift-start-title"
+        className="fixed inset-x-0 top-0 z-[100] flex h-[100dvh] flex-col overflow-hidden bg-[#f5f4fa] text-[#211c42]">
+        <header className="shrink-0 bg-[#191637] px-4 pb-4 pt-[max(1rem,env(safe-area-inset-top))] text-white">
+          <div className="mx-auto max-w-xl">
+            <p className="text-xs font-bold uppercase tracking-wider text-indigo-100">{branchName || 'Branch terminal'}</p>
+            <h2 id="phone-shift-start-title" className="mt-1 text-2xl font-extrabold">Start shift</h2>
+            <p className="mt-1 text-xs text-indigo-100">{cashierName}</p>
+          </div>
+        </header>
+        <form onSubmit={handleConfirm} className="flex min-h-0 flex-1 flex-col">
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+            <div className="mx-auto max-w-xl space-y-3 px-4 py-4">
+              <p className="text-sm text-slate-600">Count what’s physically in the drawer before you start selling. Enter zero if it’s empty.</p>
+              <div className="space-y-3 rounded-2xl bg-white p-4 ring-1 ring-[#e6e4f0]">
+                <label className="grid gap-1.5 text-sm font-bold">Opening cash counted (LKR)
+                  <input type="number" inputMode="decimal" step="0.01" min="0" placeholder="0.00" value={countedCashInput} disabled={isSubmitting}
+                    onChange={e => { setCountedCashInput(e.target.value); setDenomCounts({}); }}
+                    className="h-14 min-w-0 rounded-xl border border-[#dedbeb] bg-[#f7f6fc] px-3 text-2xl font-extrabold tabular-nums outline-indigo-600" />
+                </label>
+                {Number(activeShift.openingFloat) > 0 && (
+                  <p className="text-xs text-slate-600">Previous shift left <strong>LKR {money(Number(activeShift.openingFloat))}</strong>. Verify it against the physical count.</p>
+                )}
+              </div>
+              <section className="overflow-hidden rounded-2xl bg-white ring-1 ring-[#e6e4f0]">
+                <button type="button" onClick={() => setShowDenomCounter(v => !v)} aria-expanded={showDenomCounter} aria-controls="phone-open-cash-counter"
+                  className="flex min-h-14 w-full items-center gap-2 px-4 text-left text-sm font-bold">
+                  <Calculator className="size-5 text-indigo-700" aria-hidden="true" /><span className="flex-1">Count by denomination</span>
+                  {showDenomCounter ? <ChevronUp className="size-4" aria-hidden="true" /> : <ChevronDown className="size-4" aria-hidden="true" />}
+                </button>
+                {showDenomCounter && (
+                  <div id="phone-open-cash-counter" className="divide-y divide-slate-100 px-4">
+                    {denominations.map(d => (
+                      <label key={d.value} className="grid grid-cols-[minmax(0,1fr)_4.5rem] items-center gap-3 py-2 text-sm font-semibold">
+                        <span>{d.label}</span>
+                        <input type="number" inputMode="numeric" min="0" step="1" placeholder="0" disabled={isSubmitting} value={denomCounts[d.value] || ''}
+                          onChange={e => handleDenomChange(d.value,e.target.value)}
+                          className="h-12 w-full min-w-0 rounded-xl border border-[#dedbeb] bg-[#f7f6fc] px-2 text-center text-base outline-indigo-600" />
+                      </label>
+                    ))}
+                  </div>
+                )}
+              </section>
+              {errorMsg && <p role="alert" className="rounded-xl bg-rose-50 p-3 text-sm font-semibold text-rose-800">{errorMsg}</p>}
+            </div>
+          </div>
+          <footer className="shrink-0 border-t border-[#e6e4f0] bg-white px-4 pt-2 pb-[max(.625rem,env(safe-area-inset-bottom))]">
+            <div className="mx-auto max-w-xl">
+              <button type="submit" disabled={!isValidAmount || isSubmitting} className="min-h-12 w-full rounded-2xl bg-[#3b2b96] px-4 text-sm font-bold text-white active:bg-[#2e207c] disabled:opacity-45">
+                {isSubmitting ? 'Opening your shift…' : 'Confirm count and start selling'}
+              </button>
+            </div>
+          </footer>
+        </form>
+      </div>
+    );
+  }
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md animate-fadeIn"
@@ -166,7 +234,7 @@ export function ShiftStartModal({
       aria-labelledby="shift-start-modal-title"
     >
       <div
-        className="w-full max-w-xl bg-white border border-slate-200/90 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh] animate-scaleUp text-slate-900"
+        className="w-full max-w-xl bg-white border border-slate-200/90 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[calc(100dvh-2rem)] animate-scaleUp text-slate-900"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header (No close button - strictly non-dismissible) */}
@@ -194,7 +262,7 @@ export function ShiftStartModal({
         </div>
 
         {/* Content Area */}
-        <form onSubmit={handleConfirm} className="flex-1 overflow-y-auto p-6 space-y-5">
+        <form onSubmit={handleConfirm} className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3 sm:p-6 space-y-5">
           {/* Security Notice Pill */}
           <div className="flex items-start gap-3 p-3.5 rounded-xl bg-indigo-50/80 border border-indigo-100 text-indigo-950 text-xs">
             <ShieldCheck className="w-5 h-5 text-indigo-600 shrink-0 mt-0.5" />

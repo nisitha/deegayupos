@@ -1,5 +1,6 @@
 'use client';
 
+import { counterError, counterSale, expectedCash as calculateExpectedCash } from '../../lib/shift-tally';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Package,
@@ -264,8 +265,10 @@ export function ShiftEndModal({
       }
 
       if (shift) {
-        // Initialize Modaka rows directly from shift entries
-        let rows = (shift.modakaEntries || []).map((e) => {
+        // Re-read receipts even when POS still holds an earlier shift snapshot.
+        const fresh = await shiftsApi.getShiftModakaEntries(shift.id, shift.branchId);
+        const entries = fresh.success && fresh.data ? fresh.data : shift.modakaEntries ?? [];
+        let rows = entries.map((e) => {
           const open = Number(e.openingQty ?? 0);
           return {
             productId: e.productId,
@@ -435,6 +438,10 @@ export function ShiftEndModal({
   }, [isOpen, activeShift, branchId, cashierId, cashierName]);
 
   // Modaka calculations
+  const bulkUnitsFor = (id: string) => posBulkSpecialUnitsMap[id]?.units ?? 0;
+  const retailFor = (row: typeof modakaRows[number]) =>
+    counterSale(row.soldQty, bulkUnitsFor(row.productId), row.appliedRate);
+
   const modakaTotals = useMemo(() => {
     let sumA = 0;
     let sumB = 0;
@@ -447,7 +454,7 @@ export function ShiftEndModal({
       const actualStockInUnits = Math.max(0, Math.floor(Number(r.inQty) || 0)) * 25;
       const c = r.openingQty + actualStockInUnits;
       const e = Math.max(0, c - r.soldQty);
-      const f = r.soldQty * r.appliedRate;
+      const f = counterSale(r.soldQty, posBulkSpecialUnitsMap[r.productId]?.units ?? 0, r.appliedRate).amount;
 
       sumA += r.openingQty;
       sumB += actualStockInUnits;
@@ -458,14 +465,14 @@ export function ShiftEndModal({
     });
 
     return { sumA, sumB, sumC, sumD, sumE, sumF };
-  }, [modakaRows]);
+  }, [modakaRows, posBulkSpecialUnitsMap]);
 
   const modakaUnitsTotal = modakaTotals.sumD;
   const modakaSalesTotal = modakaTotals.sumF;
 
   // Step 02 & 03 Math: totalDrawerCashCounted, bankDepositAmount, remainingDrawerCash defined at component top
 
-  // Removed erroneous posBulkSpecialSalesTotal subtraction (already reconciled cleanly with modakaSalesTotal)
+  // POS cash already includes the discounted cash portion of each pack.
   const counterRetailSpecialSales = useMemo(() => {
     return Math.max(0, Math.round(modakaSalesTotal * 100) / 100);
   }, [modakaSalesTotal]);
@@ -477,7 +484,7 @@ export function ShiftEndModal({
 
   // 2. Expected Drawer Cash = totalCashInflow - goodsPurchasedPaid - otherExpenses
   const expectedCash = useMemo(() => {
-    return Math.max(0, Math.round((totalCashInflow - goodsPurchasedPaid - otherExpenses) * 100) / 100);
+    return calculateExpectedCash(totalCashInflow, goodsPurchasedPaid, otherExpenses);
   }, [totalCashInflow, goodsPurchasedPaid, otherExpenses]);
 
   const [confirmZeroBillClose, setConfirmZeroBillClose] = useState(false);
@@ -488,8 +495,7 @@ export function ShiftEndModal({
     return Math.round((totalDrawerCashCounted - expectedCash) * 100) / 100;
   }, [totalDrawerCashCounted, expectedCash]);
 
-  // Note: POS-sold special items are kept separate from manual modakaRows[i].soldQty
-  // so counter stock counts (e.g., 9 or 23) are never overwritten by POS 25-pack bulk sales.
+
 
   useEffect(() => {
     if (isOpen) {
@@ -714,7 +720,7 @@ export function ShiftEndModal({
   };
 
   // Handlers
-  const handleModakaChange = (index: number, field: 'inQty' | 'soldQty', valueStr: string) => {
+  const handleModakaChange = (index: number, field: 'soldQty', valueStr: string) => {
     const val = parseInt(valueStr.replace(/[^0-9]/g, ''), 10) || 0;
     setModakaRows((prev) =>
       prev.map((r, i) => (i === index ? { ...r, [field]: val } : r))
@@ -734,6 +740,14 @@ export function ShiftEndModal({
 
   const handleFinalSubmit = async () => {
     setIsSubmitting(true);
+    for (const row of modakaRows) {
+      const issue = counterError(row.soldQty, bulkUnitsFor(row.productId), row.openingQty + row.inQty * 25);
+      if (issue) {
+        setErrorMessage(row.productName + ': ' + issue);
+        setIsSubmitting(false);
+        return;
+      }
+    }
     setErrorMessage(null);
 
     const targetShift = activeShift || localShift;
@@ -799,6 +813,7 @@ export function ShiftEndModal({
       denominationsJson: counts,
       handoverNotes: finalHandoverNotes,
       posBulkSpecialSalesTotal,
+      reviewedBulkUnits: Object.fromEntries(Object.entries(posBulkSpecialUnitsMap).map(([id, b]) => [id, b.units])),
       modakaEntries: modakaRows.map((r) => ({
         productId: r.productId,
         openingQty: r.openingQty,
@@ -873,7 +888,7 @@ export function ShiftEndModal({
     };
     const ready = !isLoadingShift && Boolean(currentShift);
     const title = isSuccess ? 'Shift closed' : reviewing ? 'Review and close' : ['Special stock', 'Count cash', 'Reconcile cash'][step - 1];
-    const intro = ['Record special stock received and sold during this shift.', 'Enter how many notes and coins are in the drawer, before taking anything out.', 'Record cash taken out for the bank. The app calculates what stays in the drawer.'][step - 1];
+    const intro = ['Check received packs and enter total units sold, including POS packs.', 'Enter how many notes and coins are in the drawer, before taking anything out.', 'Record cash taken out for the bank. The app calculates what stays in the drawer.'][step - 1];
     const surface = 'rounded-2xl bg-white p-3.5 ring-1 ring-[#e6e4f0]';
     const field = 'w-full min-w-0 min-h-12 rounded-xl border border-[#dedbeb] bg-[#f7f6fc] px-3 text-base font-bold text-[#211c42] outline-indigo-600 disabled:opacity-60';
     const primary = 'flex min-h-12 w-full items-center justify-center gap-2 rounded-2xl bg-[#3b2b96] px-3 text-center text-sm font-bold text-white active:bg-[#2e207c] disabled:opacity-45';
@@ -945,13 +960,13 @@ export function ShiftEndModal({
                           </div>
                           <div className="grid grid-cols-2 gap-2">
                             <label className="grid gap-1 text-sm font-semibold">Packs received<span className="text-xs font-normal text-slate-600">25 units per pack</span>
-                              <input aria-label={row.productName + ' packs received'} inputMode="numeric" type="text" placeholder="0" disabled={isClosedLocked} value={row.inQty || ''} onChange={e => handleModakaChange(i, 'inQty', e.target.value)} className={field} />
+                              <output className={field}>{row.inQty} · Use Special Stock In to receive packs</output>
                             </label>
-                            <label className="grid gap-1 text-sm font-semibold">Units sold<span className="text-xs font-normal text-slate-600">This shift</span>
+                            <label className="grid gap-1 text-sm font-semibold">Units sold<span className="text-xs font-normal text-slate-600">Include POS bulk units</span>
                               <input aria-label={row.productName + ' units sold'} inputMode="numeric" type="text" placeholder="0" disabled={isClosedLocked} value={row.soldQty || ''} onChange={e => handleModakaChange(i, 'soldQty', e.target.value)} className={field} />
                             </label>
                           </div>
-                          <p className="text-sm font-semibold text-[#312379]">{Math.max(0, available - row.soldQty)} left · LKR {amount(row.soldQty * row.appliedRate)} sold</p>
+                          <p className="text-sm font-semibold text-[#312379]">{Math.max(0, available - row.soldQty)} left · LKR {amount(retailFor(row).amount)} retail</p>
                         </article>
                       );
                     })}
@@ -1353,7 +1368,7 @@ export function ShiftEndModal({
                                 Special Stock Sales
                               </span>
                               <span className="text-xs text-purple-700 block mt-0.5">
-                                Total Special Stock sold: {modakaUnitsTotal} units (LKR {modakaSalesTotal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })})
+                                Total Special Stock sold: {modakaUnitsTotal} units (retail LKR {modakaSalesTotal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })})
                               </span>
                             </div>
                             <span className="font-mono text-lg font-bold text-purple-900 shrink-0">
@@ -1708,7 +1723,7 @@ export function ShiftEndModal({
                           </th>
                           <th className="py-3 px-2 text-center w-24">AVAILABLE (C)</th>
                           <th className="py-3 px-2 text-center w-26 bg-indigo-50/60 text-indigo-800 border-x border-indigo-200/80">
-                            SHIFT SALE (D)
+                            TOTAL SOLD (D) incl. POS bulk
                           </th>
                           <th className="py-3 px-2 text-center w-24 text-emerald-700 font-bold">
                             CLOSING (E)
@@ -1717,7 +1732,7 @@ export function ShiftEndModal({
                             RATE (LKR)
                           </th>
                           <th className="py-3 px-3 text-right w-32 font-bold text-slate-900">
-                            TOTAL (LKR)
+                            RETAIL (LKR)
                           </th>
                         </tr>
                       </thead>
@@ -1726,7 +1741,7 @@ export function ShiftEndModal({
                           const actualStockInUnits = Math.max(0, Math.floor(Number(row.inQty) || 0)) * 25;
                           const totalAvail = row.openingQty + actualStockInUnits;
                           const closing = Math.max(0, totalAvail - row.soldQty);
-                          const lineSales = row.soldQty * row.appliedRate;
+                          const lineSales = retailFor(row).amount;
                           const bulkInfo = posBulkSpecialUnitsMap[row.productId];
                           return (
                             <tr key={row.productId} className="hover:bg-slate-50/80 transition-colors">
@@ -1759,15 +1774,7 @@ export function ShiftEndModal({
                                 {row.openingQty}
                               </td>
                               <td className="py-2 px-2 text-center bg-amber-50/30 border-x border-amber-100">
-                                <input
-                                  type="text"
-                                  inputMode="numeric"
-                                  placeholder="0"
-                                  disabled={isClosedLocked}
-                                  value={row.inQty || ''}
-                                  onChange={(e) => handleModakaChange(idx, 'inQty', e.target.value)}
-                                  className="w-20 h-10 px-2 text-center font-bold font-mono text-base bg-amber-50/50 text-amber-900 border border-amber-300/80 rounded-lg focus:border-amber-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-500/15 disabled:opacity-60 disabled:cursor-not-allowed"
-                                />
+                                <span title="Receive packs through Special Stock In">{row.inQty}</span>
                               </td>
                               <td className="py-2.5 px-2 text-center font-mono text-sm font-bold text-slate-700 bg-slate-50/40">
                                 {totalAvail}
@@ -2171,7 +2178,7 @@ export function ShiftEndModal({
                                 Special Stock Sales
                               </span>
                               <span className="text-xs text-purple-700 block mt-0.5">
-                                Total Special Stock sold: {modakaUnitsTotal} units (LKR {modakaSalesTotal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })})
+                                Total Special Stock sold: {modakaUnitsTotal} units (retail LKR {modakaSalesTotal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })})
                               </span>
                             </div>
                             <span className="font-mono text-lg font-bold text-purple-900 shrink-0">

@@ -1,879 +1,840 @@
 'use client';
+import { useEffect, useState, useRef, useMemo } from 'react';
+import { supabase } from '@/lib/supabase';
+import { useTenantBranch } from '@/context/tenant-branch-context';
+import { isTrainingModeActive } from '@/lib/training-sandbox';
+import './count.css';
 
-import React, { useEffect, useState, useCallback, useMemo } from 'react';
-import Link from 'next/link';
-import {
-  ClipboardCheck,
-  Download,
-  Printer,
-  Upload,
-  Plus,
-  AlertTriangle,
-  CheckCircle2,
-  Loader2,
-  RefreshCw,
-  History,
-  ArrowLeft,
-} from 'lucide-react';
-import { supabase } from '../../../../lib/supabase';
-import { useTenantBranch } from '../../../../context/tenant-branch-context';
-
-const LEGACY_NAMES = new Set(['main branch', 'main store']);
-const LEGACY_CODES = new Set(['MAIN-01', 'BR-MAIN']);
-
-function isLegacyOrInactive(name?: string | null, code?: string | null, isActive?: boolean | null): boolean {
-  if (isActive === false) return true;
-  const n = (name || '').trim().toLowerCase();
-  const c = (code || '').trim().toUpperCase();
-  return LEGACY_NAMES.has(n) || LEGACY_CODES.has(c);
-}
-
-interface BranchOption {
+type Branch = { id: string; name: string };
+type Session = {
   id: string;
+  session_code: string;
+  created_at: string;
+  status: string;
+  done: number;
+  total: number;
+};
+type Item = {
+  id: string;
+  pid: string;
   name: string;
-  warehouseId: string;
-}
-
-interface StocktakeItemRow {
-  id: string;
-  session_id: string;
-  product_id: string;
-  batch_id: string | null;
-  sku?: string;
-  product_name?: string;
-  batch_number: string | null;
-  expiry_date: string | null;
-  cost_price: number;
-  selling_price: number;
-  system_qty: number;
-  counted_qty: number | null;
-  send_to_expired: boolean;
+  sku: string;
+  barcode: string;
+  alias: string;
+  unit: string;
+  batch: string;
+  expiry: string;
+  qty: number | null;
+  packs: number | null;
+  loose: number | null;
+  revision: number;
   notes: string;
+  by: string;
+  system: number;
+  cost: number;
+  stale: boolean;
+  batches: number;
+  batchQty: number | null;
+};
+type Sheet = {
+  ownerWorkflow: boolean;
+  excluded: string[];
+  started: string;
+  submittedBy: string;
+  approvedBy: string;
+  rows: Item[];
+  status: string;
+  version: string;
+  code: string;
+  submission: string;
+  openShift: boolean;
+};
+type Edit = { qty: string; packs: string; loose: string; notes: string; revision: number };
+type Queue = Record<string, Edit>;
+const message = (e: unknown) => (e as Error)?.message || 'Connection failed. Please retry.';
+const label = (s: string) =>
+  s === 'COMMITTED'
+    ? 'Stock updated'
+    : s === 'SUBMITTED'
+      ? 'Earlier count'
+      : s === 'IN_PROGRESS'
+        ? 'Draft'
+        : 'Cancelled';
+const makeEdit = (r: Item): Edit => ({
+  qty: String(r.qty ?? ''),
+  packs: String(r.packs ?? ''),
+  loose: String(r.loose ?? ''),
+  revision: r.revision,
+  notes: r.notes || '',
+});
+const mismatch = (r: Item) => r.batches > 1 || (r.batchQty != null && r.batchQty !== r.system);
+const weighted = (r: Item) => ['g', 'ml'].includes(r.unit);
+const diff = (r: Item) => (r.qty == null ? 0 : Number((r.qty - r.system).toFixed(3)));
+const format = (n: number) => n.toLocaleString('en-LK', { maximumFractionDigits: 2 });
+const login =
+  'Please sign out and log in with your POS email and password. PIN alone cannot authorize stock counts.';
+async function rpc<T>(actor: string, op: string, arg: object = {}): Promise<T> {
+  if (isTrainingModeActive()) throw Error('Stock Count is unavailable in training mode.');
+  const { data, error } = await supabase.rpc('branch_count', { op, arg: { ...arg, actor } });
+  if (error) throw Error(error.message);
+  return data as T;
 }
-
-export default function MonthlyStocktakePage() {
-  const { isOwner, business, user } = useTenantBranch();
-  const [activeTab, setActiveTab] = useState<'session' | 'history'>('session');
-  const [branches, setBranches] = useState<BranchOption[]>([]);
-  const [selectedBranchId, setSelectedBranchId] = useState<string>('');
-  const [openShiftCount, setOpenShiftCount] = useState<number>(0);
-
-  const [session, setSession] = useState<any | null>(null);
-  const [items, setItems] = useState<StocktakeItemRow[]>([]);
-  const [historySessions, setHistorySessions] = useState<any[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [committing, setCommitting] = useState(false);
-  const [commitResult, setCommitResult] = useState<any | null>(null);
-  const [showCommitModal, setShowCommitModal] = useState(false);
-  const [message, setMessage] = useState<string | null>(null);
-  const [expandedSessionId, setExpandedSessionId] = useState<string | null>(null);
-  const [expandedItems, setExpandedItems] = useState<any[]>([]);
-  const [loadingExpanded, setLoadingExpanded] = useState(false);
-
-  const handleToggleHistorySession = async (sessionRow: any) => {
-    if (expandedSessionId === sessionRow.id) {
-      setExpandedSessionId(null);
-      setExpandedItems([]);
-      return;
-    }
-    setExpandedSessionId(sessionRow.id);
-    setLoadingExpanded(true);
-    try {
-      const { data } = await supabase
-        .from('stocktake_items')
-        .select('*, products(sku, name)')
-        .eq('session_id', sessionRow.id)
-        .order('created_at', { ascending: true });
-      setExpandedItems(data || []);
-    } finally {
-      setLoadingExpanded(false);
-    }
-  };
-
-  const handleExportHistoryCsv = (sessionRow: any) => {
-    const branchName = branches.find((b) => b.id === sessionRow.branch_id)?.name || 'Branch';
-    const headers = [
-      'SKU',
-      'Product',
-      'Batch No',
-      'Expiry Date',
-      'System Qty',
-      'Counted Qty',
-      'Variance Qty',
-      'Variance Value (LKR)',
-      'Send to Expired',
-      'Notes',
-    ];
-    const csvRows = expandedItems.map((it: any) => {
-      const prod = Array.isArray(it.products) ? it.products[0] : it.products;
-      const sysQty = Number(it.system_qty || 0);
-      const cntQty = it.counted_qty !== null && it.counted_qty !== undefined ? Number(it.counted_qty) : sysQty;
-      const varQty = it.variance_qty !== null && it.variance_qty !== undefined ? Number(it.variance_qty) : cntQty - sysQty;
-      const varVal =
-        it.variance_value !== null && it.variance_value !== undefined
-          ? Number(it.variance_value)
-          : varQty * Number(it.cost_price || 0);
-      return [
-        prod?.sku || '',
-        `"${(prod?.name || '').replace(/"/g, '""')}"`,
-        it.batch_number || '',
-        it.expiry_date ? String(it.expiry_date).slice(0, 10) : '',
-        sysQty,
-        it.counted_qty ?? '',
-        varQty,
-        varVal.toFixed(2),
-        it.send_to_expired ? 'YES' : 'NO',
-        `"${(it.notes || '').replace(/"/g, '""')}"`,
-      ];
-    });
-    const csv = [
-      `Branch: ${branchName},Session: ${sessionRow.id.slice(0, 8)},Status: ${sessionRow.status},Committed: ${sessionRow.committed_at || sessionRow.created_at}`,
-      headers.join(','),
-      ...csvRows.map((r) => r.join(',')),
-    ].join('\r\n');
-    const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `stocktake-variance-${sessionRow.id.slice(0, 8)}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
-  };
-
-  const loadBranchesAndHistory = useCallback(async () => {
-    const [{ data: bRows }, { data: wRows }, { data: histRows }] = await Promise.all([
-      supabase.from('branches').select('id, name, code, is_active').order('name'),
-      supabase.from('warehouses').select('id, branch_id, name, code, is_active'),
-      supabase
-        .from('stocktake_sessions')
-        .select('*')
-        .order('created_at', { ascending: false })
-        .limit(30),
-    ]);
-
-    const activeB = (bRows || []).filter((b: any) => !isLegacyOrInactive(b.name, b.code, b.is_active));
-    const whByBranch = new Map<string, string>();
-    for (const w of wRows || []) {
-      if (!isLegacyOrInactive(w.name, w.code, w.is_active) && w.branch_id) {
-        whByBranch.set(w.branch_id, w.id);
-      }
-    }
-    const opts: BranchOption[] = activeB
-      .filter((b: any) => whByBranch.has(b.id))
-      .map((b: any) => ({ id: b.id, name: b.name, warehouseId: whByBranch.get(b.id)! }));
-    setBranches(opts);
-    if (!selectedBranchId && opts.length > 0) setSelectedBranchId(opts[0]!.id);
-    setHistorySessions(histRows || []);
-  }, [selectedBranchId]);
-
+export default function StockCount() {
+  const { user, isLoading, selectedBranchId } = useTenantBranch();
+  if (isLoading || !user) return <p>Checking access…</p>;
+  if (user.role !== 'OWNER') return null;
+  return <Access key={user.id + selectedBranchId} actor={user.id} preferred={selectedBranchId} />;
+}
+function Access({ actor, preferred }: { actor: string; preferred: string | null }) {
+  const [access, set] = useState<{ owner: boolean; branches: Branch[] }>();
+  const [branch, choose] = useState(''),
+    [error, fail] = useState('');
   useEffect(() => {
-    loadBranchesAndHistory();
-  }, [loadBranchesAndHistory]);
-
-  useEffect(() => {
-    if (!selectedBranchId) return;
-    supabase
-      .from('cashier_shifts')
-      .select('id', { count: 'exact', head: true })
-      .eq('branch_id', selectedBranchId)
-      .eq('status', 'open')
-      .then(({ count }) => setOpenShiftCount(count || 0));
-  }, [selectedBranchId]);
-
-  const startDraftSession = async () => {
-    const branch = branches.find((b) => b.id === selectedBranchId);
-    if (!branch) return;
-    setLoading(true);
-    setMessage(null);
-    setCommitResult(null);
-    try {
-      const { data: newSession, error: sErr } = await supabase
-        .from('stocktake_sessions')
-        .insert({
-          tenant_id: business?.id || null,
-          branch_id: branch.id,
-          warehouse_id: branch.warehouseId,
-          status: 'DRAFT',
-          created_by: user?.id || null,
-        })
-        .select('*')
-        .single();
-      if (sErr) throw sErr;
-
-      const [{ data: batchRows }, { data: stockRows }] = await Promise.all([
-        supabase
-          .from('product_batches')
-          .select('id, product_id, batch_number, expiry_date, cost_price, selling_price, quantity_on_hand, status, products(sku, name)')
-          .eq('warehouse_id', branch.warehouseId)
-          .eq('status', 'ACTIVE')
-          .order('expiry_date', { ascending: true, nullsFirst: false }),
-        supabase
-          .from('stock_levels')
-          .select('product_id, quantity_on_hand, products(sku, name, cost_price, price)')
-          .eq('warehouse_id', branch.warehouseId)
-          .neq('quantity_on_hand', 0),
-      ]);
-
-      const batchedProductIds = new Set((batchRows || []).map((b: any) => b.product_id));
-      const draftItems = (batchRows || []).map((b: any) => {
-        const prod = Array.isArray(b.products) ? b.products[0] : b.products;
-        return {
-          session_id: newSession.id,
-          tenant_id: business?.id || null,
-          product_id: b.product_id,
-          batch_id: b.id,
-          sku: prod?.sku || '',
-          product_name: prod?.name || prod?.sku || 'Product',
-          batch_number: b.batch_number || 'OPENING-LEGACY',
-          expiry_date: b.expiry_date ? String(b.expiry_date).slice(0, 10) : null,
-          cost_price: Number(b.cost_price || 0),
-          selling_price: Number(b.selling_price || 0),
-          system_qty: Number(b.quantity_on_hand || 0),
-          counted_qty: null,
-          send_to_expired: false,
-          notes: '',
-        };
-      });
-
-      // Include negative or unbatched positive stock_levels rows so they can be fixed/zeroed
-      for (const sl of stockRows || []) {
-        const qty = Number((sl as any).quantity_on_hand || 0);
-        if (qty < 0 || !batchedProductIds.has((sl as any).product_id)) {
-          const prod = Array.isArray((sl as any).products) ? (sl as any).products[0] : (sl as any).products;
-          draftItems.push({
-            session_id: newSession.id,
-            tenant_id: business?.id || null,
-            product_id: (sl as any).product_id,
-            batch_id: null,
-            sku: prod?.sku || '',
-            product_name: prod?.name || prod?.sku || 'Unbatched Product',
-            batch_number: 'UNBATCHED-FIX',
-            expiry_date: null,
-            cost_price: Number(prod?.cost_price || 0),
-            selling_price: Number(prod?.price || 0),
-            system_qty: qty,
-            counted_qty: null,
-            send_to_expired: false,
-            notes: qty < 0 ? 'Negative stock_levels row' : 'Unbatched positive stock_levels row',
-          });
-        }
-      }
-
-      if (draftItems.length > 0) {
-        const toInsert = draftItems.map(({ sku, product_name, ...rest }) => rest);
-        const { data: inserted, error: iErr } = await supabase
-          .from('stocktake_items')
-          .insert(toInsert)
-          .select('id, batch_id');
-        if (iErr) throw iErr;
-        const idByBatch = new Map((inserted || []).map((r: any) => [r.batch_id, r.id]));
-        setItems(
-          draftItems.map((d) => ({
-            ...d,
-            id: idByBatch.get(d.batch_id) || crypto.randomUUID(),
-          }))
-        );
-      } else {
-        setItems([]);
-      }
-      setSession(newSession);
-      setMessage(`Started DRAFT stocktake for ${branch.name} with ${draftItems.length} active batch rows.`);
-    } catch (err: any) {
-      alert(err?.message || 'Failed to start stocktake session.');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const updateItemField = async (idx: number, patch: Partial<StocktakeItemRow>) => {
-    setItems((prev) => prev.map((row, i) => (i === idx ? { ...row, ...patch } : row)));
-    const row = items[idx];
-    if (!row) return;
-    await supabase
-      .from('stocktake_items')
-      .update({
-        ...(patch.counted_qty !== undefined ? { counted_qty: patch.counted_qty } : {}),
-        ...(patch.expiry_date !== undefined ? { expiry_date: patch.expiry_date } : {}),
-        ...(patch.batch_number !== undefined ? { batch_number: patch.batch_number } : {}),
-        ...(patch.cost_price !== undefined ? { cost_price: patch.cost_price } : {}),
-        ...(patch.selling_price !== undefined ? { selling_price: patch.selling_price } : {}),
-        ...(patch.send_to_expired !== undefined ? { send_to_expired: patch.send_to_expired } : {}),
-        ...(patch.notes !== undefined ? { notes: patch.notes } : {}),
-      })
-      .eq('id', row.id);
-  };
-
-  const handleDownloadCsv = () => {
-    const headers = [
-      'SKU',
-      'Product Name',
-      'Batch No',
-      'Expiry Date',
-      'Cost Price',
-      'Selling Price',
-      'System Qty',
-      'Counted Qty',
-      'Send to Expired',
-      'Notes',
-    ];
-    const csvRows = items.map((it) => [
-      it.sku || '',
-      `"${(it.product_name || '').replace(/"/g, '""')}"`,
-      it.batch_number || '',
-      it.expiry_date || '',
-      it.cost_price.toFixed(2),
-      it.selling_price.toFixed(2),
-      it.system_qty,
-      it.counted_qty ?? '',
-      it.send_to_expired ? 'YES' : '',
-      `"${(it.notes || '').replace(/"/g, '""')}"`,
-    ]);
-    const csv = [headers.join(','), ...csvRows.map((r) => r.join(','))].join('\r\n');
-    const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `stocktake-count-sheet-${new Date().toISOString().slice(0, 10)}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
-  };
-
-  const handleCsvUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      const text = String(reader.result || '');
-      const lines = text.split(/\r?\n/).filter((l) => l.trim());
-      let matched = 0;
-      const updated = [...items];
-      for (let i = 1; i < lines.length; i++) {
-        const cols = lines[i]!.split(',').map((c) => c.replace(/^"|"$/g, '').trim());
-        const sku = cols[0];
-        const batchNo = cols[2];
-        const countedStr = cols[7];
-        const expFlag = (cols[8] || '').toUpperCase() === 'YES';
-        const idx = updated.findIndex(
-          (r) => (r.sku || '') === sku && (r.batch_number || '') === batchNo
-        );
-        if (idx >= 0 && countedStr !== '') {
-          const val = Number(countedStr);
-          if (!Number.isNaN(val)) {
-            updated[idx] = { ...updated[idx]!, counted_qty: val, send_to_expired: expFlag };
-            matched++;
-          }
-        }
-      }
-      setItems(updated);
-      setMessage(`Imported ${matched} counted rows from CSV.`);
-    };
-    reader.readAsText(file);
-  };
-
-  const varianceSummary = useMemo(() => {
-    let diffUnits = 0;
-    let diffValue = 0;
-    let expiredCount = 0;
-    let countedRows = 0;
-    for (const it of items) {
-      if (it.counted_qty !== null) {
-        countedRows++;
-        const diff = it.counted_qty - it.system_qty;
-        diffUnits += diff;
-        diffValue += diff * it.cost_price;
-      }
-      if (it.send_to_expired) expiredCount++;
-    }
-    return { diffUnits, diffValue, expiredCount, countedRows };
-  }, [items]);
-
-  const handleCommitSession = async () => {
-    if (!isOwner || !session) return;
-    setCommitting(true);
-    try {
-      const { data, error } = await supabase.rpc('commit_stocktake_session', {
-        p_session_id: session.id,
-      });
-      if (error) throw error;
-      setCommitResult(data || { committed: true });
-      setSession({ ...session, status: 'COMMITTED' });
-      setShowCommitModal(false);
-      await loadBranchesAndHistory();
-    } catch (err: any) {
-      alert(err?.message || 'Failed to commit stocktake session.');
-    } finally {
-      setCommitting(false);
-    }
-  };
-
+    void (async () => {
+      const { data } = await supabase.auth.getUser();
+      if (data.user?.id !== actor) throw Error(login);
+      const a = await rpc<{ owner: boolean; branches: Branch[] }>(actor, 'branches');
+      if (!a.owner) throw Error('Owner only');
+      if (!a.branches.length) throw Error('No authorized branches. Contact the Owner.');
+      set(a);
+      choose(a.branches.find((b) => b.id === preferred)?.id || a.branches[0]!.id);
+    })().catch((e) => fail(message(e)));
+  }, [actor, preferred]);
+  const current = access?.branches.find((b) => b.id === branch);
   return (
-    <div className="p-4 sm:p-6 max-w-7xl mx-auto space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <Link href="/dashboard/inventory" className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600">
-            <ArrowLeft className="w-4 h-4" />
-          </Link>
-          <div>
-            <h1 className="text-lg sm:text-xl font-extrabold text-slate-900 flex items-center gap-2">
-              <ClipboardCheck className="w-5 h-5 text-indigo-600" />
-              <span>Closed-Shop Monthly Stocktake</span>
-            </h1>
-            <p className="text-xs text-slate-500">
-              Snapshot active batches, download count sheet, preview variance, and commit as real stock.
-            </p>
-          </div>
-        </div>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setActiveTab('session')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
-              activeTab === 'session' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-700'
-            }`}
-          >
-            Active Session
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('history')}
-            className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
-              activeTab === 'history' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-700'
-            }`}
-          >
-            <History className="w-3.5 h-3.5" />
-            <span>History ({historySessions.length})</span>
-          </button>
-        </div>
-      </div>
-
-      {openShiftCount > 0 && (
-        <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-xs flex items-center gap-2 font-semibold">
-          <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-          <span>
-            Warning: {openShiftCount} cashier shift{openShiftCount === 1 ? ' is' : 's are'} currently OPEN on this branch. Close shifts before running a closed-shop monthly stocktake.
-          </span>
-        </div>
-      )}
-
-      {message && (
-        <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-center gap-2">
-          <CheckCircle2 className="w-4 h-4 shrink-0" />
-          <span>{message}</span>
-        </div>
-      )}
-
-      {commitResult && (
-        <div className="p-4 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-900 text-xs space-y-1">
-          <div className="font-bold">Stocktake Committed Successfully</div>
-          <div className="font-mono text-[11px]">{JSON.stringify(commitResult)}</div>
-        </div>
-      )}
-
-      {activeTab === 'session' ? (
-        <div className="space-y-4">
-          <div className="bg-white border border-slate-200 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-3">
-              <select
-                value={selectedBranchId}
-                onChange={(e) => setSelectedBranchId(e.target.value)}
-                className="px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold bg-white"
-              >
-                {branches.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.name}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                disabled={loading || !selectedBranchId}
-                onClick={startDraftSession}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
-              >
-                {loading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
-                <span>Start Draft Stocktake</span>
-              </button>
-            </div>
-
-            {items.length > 0 && (
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const newRow: StocktakeItemRow = {
-                      id: `found-${Date.now()}`,
-                      session_id: session?.id || '',
-                      product_id: '',
-                      batch_id: null,
-                      sku: 'FOUND',
-                      product_name: 'Newly Found Batch',
-                      batch_number: `FOUND-${new Date().toISOString().slice(0, 10)}`,
-                      expiry_date: null,
-                      cost_price: 0,
-                      selling_price: 0,
-                      system_qty: 0,
-                      counted_qty: 1,
-                      send_to_expired: false,
-                      notes: 'Found during physical count',
-                    };
-                    setItems((prev) => [newRow, ...prev]);
-                  }}
-                  className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-800 text-xs font-bold cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Add Found Batch</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleDownloadCsv}
-                  className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold cursor-pointer"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>Count Sheet CSV</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => window.print()}
-                  className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold cursor-pointer"
-                >
-                  <Printer className="w-3.5 h-3.5" />
-                  <span>Print</span>
-                </button>
-                <label className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-800 text-xs font-bold cursor-pointer">
-                  <Upload className="w-3.5 h-3.5" />
-                  <span>Upload CSV</span>
-                  <input type="file" accept=".csv" className="hidden" onChange={handleCsvUpload} />
-                </label>
-                {isOwner && session?.status === 'DRAFT' && (
-                  <button
-                    type="button"
-                    onClick={() => setShowCommitModal(true)}
-                    className="inline-flex items-center gap-1 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
-                  >
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    <span>Commit as Real Stock</span>
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
-
-          {items.length > 0 && (
-            <>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-                <div className="bg-white border border-slate-200 rounded-xl p-3">
-                  <div className="text-slate-500 font-semibold">Rows Counted</div>
-                  <div className="text-lg font-extrabold font-mono text-slate-900">
-                    {varianceSummary.countedRows} / {items.length}
-                  </div>
-                </div>
-                <div className="bg-white border border-slate-200 rounded-xl p-3">
-                  <div className="text-slate-500 font-semibold">Net Qty Variance</div>
-                  <div className="text-lg font-extrabold font-mono text-indigo-700">
-                    {varianceSummary.diffUnits >= 0 ? '+' : ''}
-                    {varianceSummary.diffUnits}
-                  </div>
-                </div>
-                <div className="bg-white border border-slate-200 rounded-xl p-3">
-                  <div className="text-slate-500 font-semibold">Variance Value (Cost)</div>
-                  <div className="text-lg font-extrabold font-mono text-amber-700">
-                    LKR {varianceSummary.diffValue.toLocaleString('en-LK', { minimumFractionDigits: 2 })}
-                  </div>
-                </div>
-                <div className="bg-white border border-slate-200 rounded-xl p-3">
-                  <div className="text-slate-500 font-semibold">Marked Expired</div>
-                  <div className="text-lg font-extrabold font-mono text-rose-700">
-                    {varianceSummary.expiredCount}
-                  </div>
-                </div>
-              </div>
-
-              <div className="bg-white border border-slate-200 rounded-2xl overflow-x-auto">
-                <table className="w-full text-left text-xs border-collapse">
-                  <thead className="bg-slate-50 border-b border-slate-200 text-[10px] uppercase font-bold text-slate-600">
-                    <tr>
-                      <th className="py-2.5 px-3">SKU</th>
-                      <th className="py-2.5 px-3">Product</th>
-                      <th className="py-2.5 px-3">Batch No</th>
-                      <th className="py-2.5 px-3">Expiry</th>
-                      <th className="py-2.5 px-3 text-right">Sys Qty</th>
-                      <th className="py-2.5 px-3 text-right">Counted</th>
-                      <th className="py-2.5 px-3 text-center">Expired?</th>
-                      <th className="py-2.5 px-3">Notes</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {items.map((it, idx) => (
-                      <tr key={it.id} className="hover:bg-slate-50">
-                        <td className="py-2 px-3 font-mono text-slate-600">{it.sku}</td>
-                        <td className="py-2 px-3 font-semibold text-slate-800">{it.product_name}</td>
-                        <td className="py-2 px-3">
-                          <input
-                            type="text"
-                            value={it.batch_number || ''}
-                            onChange={(e) => updateItemField(idx, { batch_number: e.target.value })}
-                            className="w-28 px-1.5 py-1 border border-slate-200 rounded font-mono text-[11px]"
-                          />
-                        </td>
-                        <td className="py-2 px-3">
-                          <input
-                            type="date"
-                            value={it.expiry_date || ''}
-                            onChange={(e) => updateItemField(idx, { expiry_date: e.target.value || null })}
-                            className="px-1.5 py-1 border border-amber-300 bg-yellow-50 rounded font-mono text-[11px]"
-                          />
-                        </td>
-                        <td className="py-2 px-3 text-right font-mono font-bold text-slate-700">{it.system_qty}</td>
-                        <td className="py-2 px-3 text-right">
-                          <input
-                            type="number"
-                            value={it.counted_qty ?? ''}
-                            onChange={(e) =>
-                              updateItemField(idx, {
-                                counted_qty: e.target.value === '' ? null : Number(e.target.value),
-                              })
-                            }
-                            className="w-20 px-1.5 py-1 border border-indigo-300 bg-indigo-50/40 rounded font-mono font-bold text-right text-[11px]"
-                          />
-                        </td>
-                        <td className="py-2 px-3 text-center">
-                          <input
-                            type="checkbox"
-                            checked={it.send_to_expired}
-                            onChange={(e) => updateItemField(idx, { send_to_expired: e.target.checked })}
-                            className="w-4 h-4 accent-rose-600"
-                          />
-                        </td>
-                        <td className="py-2 px-3">
-                          <input
-                            type="text"
-                            value={it.notes}
-                            onChange={(e) => updateItemField(idx, { notes: e.target.value })}
-                            placeholder="Optional"
-                            className="w-28 px-1.5 py-1 border border-slate-200 rounded text-[11px]"
-                          />
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </>
-          )}
-        </div>
+    <div className="pc">
+      {error ? (
+        <p role="alert">{error}</p>
+      ) : current && access ? (
+        <Sessions key={branch} {...{ actor, branch, choose, current, ...access }} />
       ) : (
-        <div className="bg-white border border-slate-200 rounded-2xl overflow-x-auto">
-          <div className="p-3 border-b border-slate-100 flex justify-end">
-            <button
-              type="button"
-              onClick={loadBranchesAndHistory}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 text-xs font-semibold cursor-pointer"
-            >
-              <RefreshCw className="w-3 h-3" />
-              <span>Refresh</span>
-            </button>
-          </div>
-          <table className="w-full text-left text-xs border-collapse">
-            <thead className="bg-slate-50 border-b border-slate-200 text-[10px] uppercase font-bold text-slate-600">
-              <tr>
-                <th className="py-2.5 px-4">Session ID</th>
-                <th className="py-2.5 px-4">Branch</th>
-                <th className="py-2.5 px-4">Status</th>
-                <th className="py-2.5 px-4">Created</th>
-                <th className="py-2.5 px-4 text-right">Action</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {historySessions.length === 0 ? (
-                <tr>
-                  <td colSpan={5} className="py-8 text-center text-slate-400">
-                    No stocktake sessions recorded yet.
-                  </td>
-                </tr>
-              ) : (
-                historySessions.map((h) => {
-                  const isExp = expandedSessionId === h.id;
-                  const bName = branches.find((b) => b.id === h.branch_id)?.name || 'Branch';
-                  const totalVarQty = expandedItems.reduce((s: number, it: any) => {
-                    const sys = Number(it.system_qty || 0);
-                    const cnt = it.counted_qty !== null && it.counted_qty !== undefined ? Number(it.counted_qty) : sys;
-                    return s + (it.variance_qty !== null && it.variance_qty !== undefined ? Number(it.variance_qty) : cnt - sys);
-                  }, 0);
-                  const totalVarVal = expandedItems.reduce((s: number, it: any) => {
-                    const sys = Number(it.system_qty || 0);
-                    const cnt = it.counted_qty !== null && it.counted_qty !== undefined ? Number(it.counted_qty) : sys;
-                    const vq = it.variance_qty !== null && it.variance_qty !== undefined ? Number(it.variance_qty) : cnt - sys;
-                    return s + (it.variance_value !== null && it.variance_value !== undefined ? Number(it.variance_value) : vq * Number(it.cost_price || 0));
-                  }, 0);
-                  return (
-                    <React.Fragment key={h.id}>
-                      <tr
-                        onClick={() => handleToggleHistorySession(h)}
-                        className="hover:bg-slate-50 cursor-pointer"
-                      >
-                        <td className="py-2.5 px-4 font-mono font-bold text-slate-700">{h.id.slice(0, 8)}</td>
-                        <td className="py-2.5 px-4 font-semibold text-slate-700">{bName}</td>
-                        <td className="py-2.5 px-4">
-                          <span
-                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                              h.status === 'COMMITTED'
-                                ? 'bg-emerald-100 text-emerald-800'
-                                : 'bg-amber-100 text-amber-800'
-                            }`}
-                          >
-                            {h.status}
-                          </span>
-                        </td>
-                        <td className="py-2.5 px-4 font-mono text-slate-500">
-                          {new Date(h.created_at).toLocaleString()}
-                        </td>
-                        <td className="py-2.5 px-4 text-right">
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleToggleHistorySession(h);
-                            }}
-                            className="px-2.5 py-1 rounded bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-[11px] font-bold cursor-pointer"
-                          >
-                            {isExp ? 'Hide Details' : 'View Details'}
-                          </button>
-                        </td>
-                      </tr>
-                      {isExp && (
-                        <tr className="bg-slate-50/70">
-                          <td colSpan={5} className="p-4 space-y-3">
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <div className="text-[11px] font-semibold text-slate-700">
-                                <span className="font-bold">{bName}</span> • Session{' '}
-                                <span className="font-mono">{h.id.slice(0, 8)}</span> • Total Variance:{' '}
-                                <span className="font-mono font-bold text-indigo-700">
-                                  {totalVarQty >= 0 ? '+' : ''}
-                                  {totalVarQty} units (LKR {totalVarVal.toLocaleString('en-LK', { minimumFractionDigits: 2 })})
-                                </span>
-                              </div>
-                              <div className="flex items-center gap-2">
-                                <button
-                                  type="button"
-                                  onClick={() => handleExportHistoryCsv(h)}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-white border border-slate-200 hover:bg-slate-100 text-[11px] font-bold cursor-pointer"
-                                >
-                                  <Download className="w-3 h-3" />
-                                  <span>Export CSV</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => window.print()}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-white border border-slate-200 hover:bg-slate-100 text-[11px] font-bold cursor-pointer"
-                                >
-                                  <Printer className="w-3 h-3" />
-                                  <span>Print Report</span>
-                                </button>
-                              </div>
-                            </div>
-                            {loadingExpanded ? (
-                              <div className="py-4 text-center text-slate-500">Loading variance items...</div>
-                            ) : (
-                              <div className="overflow-x-auto border border-slate-200 rounded-xl bg-white">
-                                <table className="w-full text-left text-[11px] border-collapse">
-                                  <thead className="bg-slate-100 text-[10px] uppercase font-bold text-slate-600">
-                                    <tr>
-                                      <th className="py-2 px-3">SKU / Product</th>
-                                      <th className="py-2 px-3">Batch No</th>
-                                      <th className="py-2 px-3">Expiry</th>
-                                      <th className="py-2 px-3 text-right">Sys Qty</th>
-                                      <th className="py-2 px-3 text-right">Counted</th>
-                                      <th className="py-2 px-3 text-right">Var Qty</th>
-                                      <th className="py-2 px-3 text-right">Var Value</th>
-                                      <th className="py-2 px-3 text-center">Expired</th>
-                                      <th className="py-2 px-3">Notes</th>
-                                    </tr>
-                                  </thead>
-                                  <tbody className="divide-y divide-slate-100">
-                                    {expandedItems.map((it: any) => {
-                                      const prod = Array.isArray(it.products) ? it.products[0] : it.products;
-                                      const sysQty = Number(it.system_qty || 0);
-                                      const cntQty =
-                                        it.counted_qty !== null && it.counted_qty !== undefined
-                                          ? Number(it.counted_qty)
-                                          : sysQty;
-                                      const varQty =
-                                        it.variance_qty !== null && it.variance_qty !== undefined
-                                          ? Number(it.variance_qty)
-                                          : cntQty - sysQty;
-                                      const varVal =
-                                        it.variance_value !== null && it.variance_value !== undefined
-                                          ? Number(it.variance_value)
-                                          : varQty * Number(it.cost_price || 0);
-                                      return (
-                                        <tr key={it.id}>
-                                          <td className="py-1.5 px-3 font-semibold">
-                                            {prod?.sku ? `${prod.sku} — ` : ''}
-                                            {prod?.name || 'Product'}
-                                          </td>
-                                          <td className="py-1.5 px-3 font-mono">{it.batch_number || '—'}</td>
-                                          <td className="py-1.5 px-3 font-mono">
-                                            {it.expiry_date ? String(it.expiry_date).slice(0, 10) : '—'}
-                                          </td>
-                                          <td className="py-1.5 px-3 text-right font-mono">{sysQty}</td>
-                                          <td className="py-1.5 px-3 text-right font-mono">{it.counted_qty ?? '—'}</td>
-                                          <td className="py-1.5 px-3 text-right font-mono font-bold text-indigo-700">
-                                            {varQty >= 0 ? '+' : ''}
-                                            {varQty}
-                                          </td>
-                                          <td className="py-1.5 px-3 text-right font-mono">
-                                            LKR {varVal.toFixed(2)}
-                                          </td>
-                                          <td className="py-1.5 px-3 text-center">
-                                            {it.send_to_expired ? 'YES' : '—'}
-                                          </td>
-                                          <td className="py-1.5 px-3 text-slate-500">{it.notes || '—'}</td>
-                                        </tr>
-                                      );
-                                    })}
-                                  </tbody>
-                                </table>
-                              </div>
-                            )}
-                          </td>
-                        </tr>
-                      )}
-                    </React.Fragment>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
-      )}
-
-      {showCommitModal && (
-        <div className="fixed inset-0 z-50 bg-slate-950/70 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4 text-xs">
-            <h3 className="text-sm font-extrabold text-slate-900">Confirm Commit Stocktake</h3>
-            <p className="text-slate-600">
-              This will update live branch batches and stock levels from your counted quantities and move any items marked <strong>Expired</strong> to the Dambadeniya quarantine queue.
-            </p>
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setShowCommitModal(false)}
-                className="px-4 py-2 rounded-lg bg-slate-100 font-semibold cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={committing}
-                onClick={handleCommitSession}
-                className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer disabled:opacity-50"
-              >
-                {committing ? 'Committing...' : 'Confirm & Commit'}
-              </button>
-            </div>
-          </div>
-        </div>
+        <p>Checking branch access…</p>
       )}
     </div>
   );
+}
+function Sessions({
+  actor,
+  branch,
+  branches,
+  choose,
+  current,
+  owner,
+}: {
+  actor: string;
+  branch: string;
+  branches: Branch[];
+  choose: (v: string) => void;
+  current: Branch;
+  owner: boolean;
+}) {
+  const [list, setList] = useState<Session[]>([]),
+    [session, open] = useState(''),
+    [busy, wait] = useState(true),
+    [error, fail] = useState('');
+  async function load(start = false) {
+    wait(true);
+    fail('');
+    try {
+      if (start) open(await rpc<string>(actor, 'start', { branch }));
+      else setList(await rpc<Session[]>(actor, 'list', { branch }));
+    } catch (e) {
+      fail(message(e));
+    } finally {
+      wait(false);
+    }
+  }
+  useEffect(() => {
+    void load();
+  }, [branch, actor]);
+  if (session)
+    return (
+      <Counter
+        key={session}
+        {...{ actor, branch, session }}
+        name={current.name}
+        exit={() => {
+          open('');
+          void load();
+        }}
+      />
+    );
+  const active = list.some((s) => ['IN_PROGRESS', 'SUBMITTED'].includes(s.status));
+  return (
+    <>
+      <div className="pc-flex">
+        <div>
+          <small>INVENTORY / PHYSICAL STOCK</small>
+          <h1>Stock Count</h1>
+        </div>
+        <select
+          aria-label="Branch"
+          value={branch}
+          disabled={busy}
+          onChange={(e) => choose(e.target.value)}
+        >
+          {branches.map((b) => (
+            <option key={b.id} value={b.id}>
+              {b.name}
+            </option>
+          ))}
+        </select>
+      </div>
+      <section>
+        <h2>{current.name}</h2>
+        <p>
+          Enter the quantities reported by your team. Save a draft now and update stock separately
+          after review.
+        </p>
+        <div className="pc-flex">
+          {!active && (
+            <button
+              className="primary"
+              disabled={busy}
+              onClick={() => confirm('Start a draft for ' + current.name + '?') && void load(true)}
+            >
+              Start count
+            </button>
+          )}
+          <button disabled={busy} onClick={() => void load()}>
+            Refresh
+          </button>
+        </div>
+      </section>
+      {error && <p role="alert">{error}</p>}
+      <h2>Sessions</h2>
+      {busy
+        ? 'Loading…'
+        : !list.length
+          ? 'No counts yet.'
+          : list.map((s) => (
+              <section className="pc-flex" key={s.id}>
+                <div>
+                  <strong>
+                    {s.session_code} · {label(s.status)}
+                  </strong>
+                  <p>
+                    {new Date(s.created_at).toLocaleString('en-GB')} · {s.done} of {s.total} counted
+                  </p>
+                </div>
+                <button onClick={() => open(s.id)}>
+                  {s.status === 'IN_PROGRESS'
+                    ? 'Continue draft'
+                    : owner && s.status === 'SUBMITTED'
+                      ? 'Review'
+                      : 'View'}
+                </button>
+              </section>
+            ))}
+    </>
+  );
+}
+function Counter({
+  actor,
+  branch,
+  session,
+  name,
+  exit,
+}: {
+  actor: string;
+  branch: string;
+  session: string;
+  name: string;
+  exit: () => void;
+}) {
+  const [sheet, set] = useState<Sheet>(),
+    [busy, lock] = useState(true),
+    [pending, edit] = useState<Queue>({});
+  const [error, fail] = useState(''),
+    [notice, say] = useState(''),
+    [review, showReview] = useState(false);
+  const [term, search] = useState(''),
+    [filter, select] = useState('All'),
+    [letter, jump] = useState(''),
+    [page, go] = useState(0),
+    [extras, found] = useState<Item[]>([]);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const focusAfterSave = useRef(false);
+  useEffect(() => {
+    if (!busy && focusAfterSave.current) {
+      focusAfterSave.current = false;
+      searchInput.current?.focus({ preventScroll: true });
+      searchInput.current?.scrollIntoView({ block: 'center' });
+    }
+  }, [busy, sheet]);
+  const running = useRef(false);
+  const call = <T,>(op: string, args: object = {}) =>
+    rpc<T>(actor, op, { branch, session, ...args });
+  const draft = sheet?.status === 'IN_PROGRESS',
+    legacy = sheet?.status === 'SUBMITTED',
+    open = draft || legacy;
+  const count = Object.keys(pending).length,
+    blocked = busy || count > 0;
+  const rows = sheet?.rows || [];
+  const excluded = (r: Item) => (open ? mismatch(r) : sheet?.excluded.includes(r.id));
+  const eligible = rows.filter((r) => r.qty !== null && !excluded(r));
+  const changes = eligible.filter((r) => diff(r) !== 0);
+  const saved = rows.filter((r) => r.qty !== null).length;
+  const skipped = saved - eligible.length;
+  const stale = rows.filter((r) => r.stale);
+  const needsRecount = stale.some((r) => r.qty !== null);
+  const editable = draft && !review;
+  const total = changes.reduce((sum, r) => sum + Math.round(diff(r) * r.cost * 100) / 100, 0);
+  function reset() {
+    go(0);
+    found([]);
+  }
+  function clear() {
+    search('');
+    select('All');
+    jump('');
+    reset();
+  }
+  function move(n: number) {
+    go(n);
+    document.querySelector('.pc-tools')?.scrollIntoView();
+  }
+  async function run(op: string, args: object = {}, question = '') {
+    if (running.current || (question && !confirm(question))) return;
+    running.current = true;
+    lock(true);
+    fail('');
+    say('');
+    try {
+      if (op === 'find') {
+        const matches = await call<Item[]>('find', { term });
+        found(matches);
+        if (!matches.length) say('No other products found.');
+        return;
+      }
+      const changes = Object.entries(pending).map(([id, d]) => {
+        const qty = d.qty === '' ? null : Number(d.qty);
+        const special = d.packs + d.loose !== '';
+        return {
+          id,
+          revision: d.revision,
+          qty,
+          notes: d.notes,
+          packs: special ? Number(d.packs) : null,
+          loose: special ? Number(d.loose) : null,
+        };
+      });
+      if (op === 'save_draft') await call(op, { version: sheet?.version, changes });
+      else if (!['read', 'review'].includes(op))
+        await call(op, { version: sheet?.version, ...args });
+      const next = await call<Sheet>('read');
+      if (!next.ownerWorkflow)
+        throw Error('Owner workflow unavailable. Reload when the update is ready.');
+      if (op === 'save_draft') {
+        const lookup = new Map(next.rows.map((r) => [r.id, r]));
+        for (const change of changes) {
+          const row = lookup.get(change.id);
+          if (
+            !row ||
+            row.revision !== change.revision + 1 ||
+            row.qty !== change.qty ||
+            row.packs !== change.packs ||
+            row.loose !== change.loose ||
+            (row.notes || '') !== change.notes
+          )
+            throw Error('Save could not be verified. Reload to check the stored values.');
+        }
+        say('Draft saved and verified · inventory unchanged');
+      }
+      if (op === 'finalize') {
+        if (next.status !== 'COMMITTED')
+          throw Error('Update could not be verified. Reload to check stock.');
+        say('Stock updated · ' + name + ' · ' + next.code);
+      }
+      set(next);
+      edit({});
+      showReview(op === 'review');
+      if (op === 'save_draft') {
+        search('');
+        reset();
+        focusAfterSave.current = true;
+      } else {
+        clear();
+        document.querySelector('.pc')?.scrollIntoView();
+      }
+      if (op === 'add') search(String(args && 'sku' in args ? args.sku : ''));
+    } catch (e) {
+      fail(message(e));
+    } finally {
+      running.current = false;
+      lock(false);
+    }
+  }
+  useEffect(() => {
+    void run('read');
+  }, [session]);
+  useEffect(() => {
+    if (!count) return;
+    const warn = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = true;
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [count]);
+  function change(r: Item, k: 'qty' | 'packs' | 'loose' | 'notes', value: string) {
+    if (k !== 'notes' && !(weighted(r) ? /^(?:\d{1,7}(?:\.\d{0,3})?)?$/ : /^\d{0,7}$/).test(value))
+      return;
+    const d = { ...(pending[r.id] || makeEdit(r)), [k]: value };
+    if (r.unit === 'units')
+      d.qty = d.packs === '' && d.loose === '' ? '' : String(+d.packs * 25 + +d.loose);
+    const next = { ...pending, [r.id]: d };
+    if (JSON.stringify(d) === JSON.stringify(makeEdit(r))) delete next[r.id];
+    edit(next);
+    say('');
+  }
+  const filtered = useMemo(
+    () =>
+      rows.filter(
+        (r) =>
+          (!review || r.qty !== null) &&
+          (!letter || r.name.trim().toUpperCase().startsWith(letter)) &&
+          [r.name, r.sku, r.barcode, r.alias, r.batch]
+            .join(' ')
+            .toLowerCase()
+            .includes(term.trim().toLowerCase()) &&
+          (filter === 'All' ||
+            (filter === 'Blank' && r.qty === null) ||
+            (filter === 'Saved' && r.qty !== null) ||
+            (filter === 'Zero' && r.qty === 0) ||
+            (filter === 'Changed' && r.stale) ||
+            (filter === 'Unsaved' && pending[r.id]) ||
+            (filter === 'Variance' && diff(r) !== 0) ||
+            (filter === 'Excluded' && excluded(r))),
+      ),
+    [rows, letter, term, filter, pending, review],
+  );
+  const last = Math.max(0, Math.ceil(filtered.length / 30) - 1),
+    index = Math.min(page, last);
+  const pages = (
+    <div className="pc-flex">
+      <button disabled={!index} onClick={() => move(index - 1)}>
+        Previous
+      </button>
+      <span>
+        {filtered.length} items · {index + 1} / {last + 1}
+      </span>
+      <button disabled={index === last} onClick={() => move(index + 1)}>
+        Next
+      </button>
+    </div>
+  );
+  return (
+    <>
+      <div className="pc-flex">
+        <div>
+          <small>
+            {sheet?.code} · {sheet && label(sheet.status)}
+          </small>
+          <h1>
+            {name} · {review ? 'Review changes' : 'Stock Count'}
+          </h1>
+        </div>
+        <button disabled={blocked} onClick={exit}>
+          Branches & history
+        </button>
+      </div>
+      {sheet && (
+        <>
+          <p>
+            {saved} of {rows.length} saved · {rows.length - saved} blank ·{' '}
+            {new Date(sheet.started).toLocaleDateString('en-GB')}
+          </p>
+          {legacy && (
+            <p className="warning">
+              Earlier count by {sheet.submittedBy}.{' '}
+              <button disabled={busy} onClick={() => void run('resume')}>
+                Reopen draft
+              </button>
+            </p>
+          )}
+          {review && (
+            <section>
+              <h2>
+                {changes.length} stock changes · LKR {format(total)} at cost
+              </h2>
+              <p>
+                {changes.filter((r) => diff(r) < 0).length} decreases ·{' '}
+                {changes.filter((r) => diff(r) > 0).length} increases ·{' '}
+                {eligible.length - changes.length} unchanged
+              </p>
+              <p>
+                {rows.length - saved} blanks and {skipped} saved counts with batch issues will be
+                skipped. All eligible counts across all pages will be finalized.
+              </p>
+              {sheet.openShift && (
+                <p className="warning">Close the shift and reload before updating stock.</p>
+              )}
+            </section>
+          )}
+          {stale.length > 0 && (
+            <p className="warning">
+              {stale.length} items changed since counting started.{' '}
+              {draft && (
+                <button
+                  disabled={blocked}
+                  onClick={() =>
+                    void run(
+                      'refresh',
+                      {},
+                      'Reset changed lines only? Previously saved counts on those lines will be cleared for recount.',
+                    )
+                  }
+                >
+                  Reset changed lines
+                </button>
+              )}
+            </p>
+          )}
+          <div className="pc-tools">
+            <div className="pc-flex">
+              <input
+                ref={searchInput}
+                aria-label="Search"
+                placeholder="Name, SKU or barcode"
+                value={term}
+                onChange={(e) => {
+                  search(e.target.value);
+                  reset();
+                }}
+              />
+              <select
+                aria-label="Filter"
+                value={filter}
+                onChange={(e) => {
+                  select(e.target.value);
+                  reset();
+                }}
+              >
+                {[
+                  'All',
+                  ...(review ? [] : ['Blank', 'Saved', 'Unsaved']),
+                  'Zero',
+                  'Changed',
+                  'Variance',
+                  'Excluded',
+                ].map((f) => (
+                  <option key={f}>{f}</option>
+                ))}
+              </select>
+              <select
+                aria-label="First letter"
+                value={letter}
+                onChange={(e) => {
+                  jump(e.target.value);
+                  reset();
+                }}
+              >
+                <option value="">A–Z</option>
+                {Array.from('ABCDEFGHIJKLMNOPQRSTUVWXYZ').map((l) => (
+                  <option key={l}>{l}</option>
+                ))}
+              </select>
+            </div>
+          </div>
+          {editable && term.trim().length >= 2 && (
+            <button disabled={blocked} onClick={() => void run('find')}>
+              Find additional stock in catalogue
+            </button>
+          )}
+          {extras.map((r) => (
+            <button
+              key={r.pid}
+              disabled={blocked}
+              onClick={() =>
+                void run('add', { pid: r.pid, sku: r.sku }, 'Add ' + r.name + ' to this count?')
+              }
+            >
+              + {r.name} · {r.sku}
+            </button>
+          ))}
+          {pages}
+          <div className="pc-grid">
+            {filtered.slice(index * 30, index * 30 + 30).map((r) => {
+              const d = pending[r.id] || makeEdit(r);
+              const field = (k: 'packs' | 'loose' | 'qty', title: string) => (
+                <label>
+                  {title}
+                  <input
+                    aria-label={r.sku + ' ' + title}
+                    inputMode={weighted(r) ? 'decimal' : 'numeric'}
+                    placeholder="—"
+                    disabled={busy || r.stale}
+                    value={d[k]}
+                    onChange={(e) => change(r, k, e.target.value.replace(',', '.'))}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        const inputs = Array.from(
+                          document.querySelectorAll<HTMLInputElement>(
+                            '.pc-grid input[inputmode]:enabled',
+                          ),
+                        );
+                        inputs[inputs.indexOf(e.currentTarget) + 1]?.focus();
+                      }
+                    }}
+                  />
+                </label>
+              );
+              return (
+                <section key={r.id} className={r.stale ? 'changed' : ''}>
+                  <small>
+                    {r.sku} {r.alias && ' / ' + r.alias} · {r.unit} {r.barcode && ' · ' + r.barcode}
+                  </small>
+                  <h3>{r.name}</h3>
+                  {r.batch !== 'OPENING-LEGACY' && (
+                    <p>
+                      {r.batch} {r.expiry}
+                    </p>
+                  )}
+                  {excluded(r) && <strong className="warning">Excluded · batch discrepancy</strong>}
+                  {editable ? (
+                    <>
+                      <div className="pc-fields">
+                        {r.unit === 'units' ? (
+                          <>
+                            {field('packs', 'Packs × 25')}
+                            {field('loose', 'Loose')}
+                            <strong>= {d.qty || '—'}</strong>
+                          </>
+                        ) : (
+                          field('qty', 'Physical count · ' + r.unit)
+                        )}
+                      </div>
+                      <input
+                        aria-label={'Notes ' + r.sku}
+                        disabled={busy || r.stale}
+                        value={d.notes}
+                        maxLength={400}
+                        placeholder="Notes"
+                        onChange={(e) => change(r, 'notes', e.target.value)}
+                      />
+                    </>
+                  ) : (
+                    <p>
+                      <strong>
+                        Count {r.qty ?? '—'} {r.unit}
+                      </strong>{' '}
+                      {r.notes}
+                    </p>
+                  )}
+                  <p>
+                    System {r.system} · Difference {r.qty === null || pending[r.id] ? '—' : diff(r)}{' '}
+                    {excluded(r)
+                      ? ' · No adjustment'
+                      : r.qty !== null && !pending[r.id]
+                        ? ' · LKR ' + format(diff(r) * r.cost)
+                        : ''}
+                  </p>
+                  <small>
+                    {r.stale
+                      ? 'Stock changed'
+                      : pending[r.id]
+                        ? 'Unsaved'
+                        : r.qty === null
+                          ? 'Blank'
+                          : 'Saved · ' + r.by}
+                  </small>
+                </section>
+              );
+            })}
+          </div>
+          {pages}
+          <details>
+            <summary>Print, export & session options</summary>
+            <div className="pc-flex">
+              <button disabled={blocked} onClick={() => report(sheet, name, false)}>
+                Print blank A4
+              </button>
+              <button disabled={blocked} onClick={() => report(sheet, name, true)}>
+                Print review
+              </button>
+              <button disabled={blocked} onClick={() => report(sheet, name, true, true)}>
+                Export CSV
+              </button>
+              {open && (
+                <button
+                  disabled={blocked}
+                  onClick={() =>
+                    void run('cancel', {}, 'Cancel this count without changing stock?')
+                  }
+                >
+                  Cancel session
+                </button>
+              )}
+            </div>
+          </details>
+        </>
+      )}
+      <div className="pc-actions">
+        {error && <p role="alert">{error}</p>}
+        <div className="pc-flex">
+          <span aria-live="polite">{busy ? 'Checking…' : count ? count + ' unsaved' : notice}</span>
+          <button
+            disabled={busy}
+            onClick={() =>
+              void run('read', {}, count ? 'Discard unsaved edits and reload the saved draft?' : '')
+            }
+          >
+            Reload
+          </button>
+          {editable && (
+            <button
+              className="primary"
+              disabled={busy || !count}
+              onClick={() => void run('save_draft')}
+            >
+              Save
+            </button>
+          )}
+          {open && !review && (
+            <button disabled={blocked || !saved} onClick={() => void run('review')}>
+              Review changes
+            </button>
+          )}
+          {review && (
+            <>
+              <button
+                disabled={busy}
+                onClick={() => {
+                  clear();
+                  showReview(false);
+                }}
+              >
+                Back
+              </button>
+              <button
+                className="primary"
+                disabled={blocked || needsRecount || sheet?.openShift || !eligible.length}
+                onClick={() =>
+                  void run(
+                    'finalize',
+                    { confirm: sheet?.code },
+                    'Update stock for ' +
+                      name +
+                      ' · ' +
+                      sheet?.code +
+                      '? ' +
+                      changes.length +
+                      ' changes. ' +
+                      (rows.length - saved) +
+                      ' blanks and ' +
+                      skipped +
+                      ' batch issues will be skipped. This closes the count and cannot be undone here.',
+                  )
+                }
+              >
+                Update stock
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+    </>
+  );
+}
+function report(sheet: Sheet, branch: string, review: boolean, csv = false) {
+  const heads = [
+    '#',
+    'SKU',
+    'Product',
+    'Unit',
+    'Batch / expiry',
+    ...(review ? ['System', 'Count', 'Change', 'LKR', 'Counted by', 'Result'] : ['Count']),
+    'Notes',
+  ];
+  const lines = sheet.rows.map((r, i) => [
+    i + 1,
+    r.sku,
+    r.name,
+    r.unit,
+    [r.batch === 'OPENING-LEGACY' ? '' : r.batch, r.expiry].filter(Boolean).join(' '),
+    ...(review
+      ? [
+          r.system,
+          r.qty ?? '',
+          r.qty === null ? '' : diff(r),
+          r.qty === null ? '' : format(diff(r) * r.cost),
+          r.by ?? '',
+          sheet.excluded.includes(r.id) ||
+          (['IN_PROGRESS', 'SUBMITTED'].includes(sheet.status) && mismatch(r))
+            ? 'Excluded'
+            : r.qty === null
+              ? 'Blank'
+              : 'Counted',
+        ]
+      : ['']),
+    review ? r.notes || '' : '',
+  ]);
+  if (csv) {
+    const content = [heads, ...lines]
+      .map((row) =>
+        row
+          .map(
+            (v) =>
+              '"' +
+              (typeof v === 'string' && /^\s*[=+@-]/.test(v) ? "'" : '') +
+              String(v).replaceAll('"', '""') +
+              '"',
+          )
+          .join(','),
+      )
+      .join('\r\n');
+    const a = document.createElement('a');
+    a.download = branch + '-' + sheet.code + '.csv';
+    a.href = URL.createObjectURL(new Blob(['\ufeff', content], { type: 'text/csv' }));
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+    return;
+  }
+  const win = window.open('', '_blank');
+  if (!win) {
+    alert('Allow popups to print.');
+    return;
+  }
+  const doc = win.document;
+  doc.title = branch + ' · ' + sheet.code;
+  const style = doc.createElement('style');
+  style.textContent =
+    '@page{size:A4 ' +
+    (review ? 'landscape' : 'portrait') +
+    ';margin:11mm;@bottom-right{content:counter(page)}}body{font:10pt Arial;color:#142338}table{border-collapse:collapse;width:100%;font-size:9pt}th,td{border:1px solid #789;padding:4px;text-align:left;overflow-wrap:anywhere;max-width:63mm}th{background:#eee}tr{break-inside:avoid;height:9mm}td:last-child{min-width:27mm}td:nth-child(6){min-width:18mm}';
+  doc.head.append(style);
+  const table = doc.createElement('table'),
+    head = table.createTHead(),
+    title = head.insertRow().insertCell();
+  title.colSpan = heads.length;
+  title.textContent =
+    'Deegayu Weda Madura Pvt Ltd · ' +
+    branch +
+    ' · ' +
+    (review ? 'Owner review' : 'Physical count') +
+    ' · ' +
+    sheet.code +
+    ' · ' +
+    new Date().toLocaleDateString('en-GB') +
+    ' · Staff __________________';
+  const header = head.insertRow();
+  heads.forEach((h) => {
+    const th = doc.createElement('th');
+    th.textContent = h;
+    header.append(th);
+  });
+  const body = table.createTBody();
+  lines.forEach((row) => {
+    const tr = body.insertRow();
+    row.forEach((v) => (tr.insertCell().textContent = String(v)));
+  });
+  doc.body.append(
+    table,
+    doc.createElement('br'),
+    'Counted by ______________________     Checked by ______________________',
+  );
+  win.focus();
+  win.print();
 }

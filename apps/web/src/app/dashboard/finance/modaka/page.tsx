@@ -1826,22 +1826,22 @@ export default function ModakaLedgerPage() {
               </p>
 
               <div className="overflow-x-auto border border-slate-200 rounded-2xl shadow-2xs">
-                <table className="w-full text-xs text-left">
-                  <thead className="bg-[#0F172A] text-white uppercase font-semibold text-[10px] tracking-wider border-b border-slate-800">
-                    <tr>
-                      <th className="py-2.5 px-3 text-center w-10">#</th>
-                      <th className="py-2.5 px-3">Catalog Item</th>
-                      <th className="py-2.5 px-3 text-right w-32">Rate (LKR)</th>
-                      <th className="py-2.5 px-3 text-center w-16">Active</th>
+                <table className="deegayu-card-list deegayu-report-cards w-full text-xs text-left" role="table">
+                  <thead className="bg-[#0F172A] text-white uppercase font-semibold text-[10px] tracking-wider border-b border-slate-800" role="rowgroup">
+                    <tr role="row">
+                      <th className="py-2.5 px-3 text-center w-10" role="columnheader">#</th>
+                      <th className="py-2.5 px-3" role="columnheader">Catalog Item</th>
+                      <th className="py-2.5 px-3 text-right w-32" role="columnheader">Rate (LKR)</th>
+                      <th className="py-2.5 px-3 text-center w-16" role="columnheader">Active</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100">
+                  <tbody className="divide-y divide-slate-100" role="rowgroup">
                     {editingConfigs.map((cfg, idx) => (
-                      <tr key={idx} className="hover:bg-slate-50/70 transition-colors">
-                        <td className="py-2.5 px-3 text-center font-bold text-slate-400">
+                      <tr key={idx} className="hover:bg-slate-50/70 transition-colors" role="row" data-phone-record="">
+                        <td className="py-2.5 px-3 text-center font-bold text-slate-400" role="cell" data-phone-field="">
                           {cfg.sortOrder}
                         </td>
-                        <td className="py-2.5 px-3">
+                        <td className="py-2.5 px-3" role="cell" data-phone-field="Catalog Item">
                           {catalogProducts.length > 0 ? (
                             <select
                               value={cfg.productId}
@@ -1872,7 +1872,7 @@ export default function ModakaLedgerPage() {
                             <span className="font-bold text-slate-800">{cfg.productName}</span>
                           )}
                         </td>
-                        <td className="py-2 px-3 text-right">
+                        <td className="py-2 px-3 text-right" role="cell" data-phone-field="Rate (LKR)">
                           <div className="flex items-center justify-end gap-1">
                             <span className="text-slate-400 font-bold">LKR</span>
                             <input
@@ -1891,7 +1891,7 @@ export default function ModakaLedgerPage() {
                             />
                           </div>
                         </td>
-                        <td className="py-2.5 px-3 text-center">
+                        <td className="py-2.5 px-3 text-center" role="cell" data-phone-field="Active">
                           <input
                             type="checkbox"
                             checked={cfg.isActive}

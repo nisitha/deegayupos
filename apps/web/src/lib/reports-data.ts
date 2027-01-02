@@ -575,7 +575,7 @@ export async function fetchReceivings(params: {
 
     let query = supabase
       .from('goods_received_notes')
-      .select('id, grn_number, supplier_id, warehouse_id, total_amount, received_date, status, created_at', { count: 'exact' });
+      .select('id, grn_number, supplier_id, warehouse_id, total_cost, received_date, status, created_at', { count: 'exact' });
 
     if (params.search && params.search.trim()) {
       query = query.ilike('grn_number', `%${params.search.trim()}%`);
@@ -638,7 +638,7 @@ export async function fetchReceivings(params: {
         supplierName: sup.name,
         supplierPhone: sup.phone,
         warehouseName: wName,
-        totalCost: Number(g.total_amount || 0),
+        totalCost: Number(g.total_cost || 0),
         status: g.status || 'RECEIVED',
         itemsCount: rawItems.length,
         items: rawItems.map((i: any) => ({

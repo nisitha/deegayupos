@@ -41,6 +41,8 @@ export function ModakaStockInModal({
   const [inQuantities, setInQuantities] = useState<Record<string, string>>({});
   const [isLoading, setIsLoading] = useState(false);
   const [internalIsSaving, setInternalIsSaving] = useState(false);
+  const savingCallback = useRef(onSavingChange);
+  savingCallback.current = onSavingChange;
   const isSavingSpecialStockInRef = useRef(false);
   const isSavingSpecialStockIn = externalIsSaving ?? internalIsSaving;
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -49,18 +51,20 @@ export function ModakaStockInModal({
   const setSavingState = useCallback((saving: boolean) => {
     isSavingSpecialStockInRef.current = saving;
     setInternalIsSaving(saving);
-    onSavingChange?.(saving);
-  }, [onSavingChange]);
+    savingCallback.current?.(saving);
+  }, []);
 
   // Load items on modal open
   const loadModalData = useCallback(async () => {
     setIsLoading(true);
     setErrorMessage(null);
     setInQuantities({});
+    setResolvedShiftId(null);
+    setItems([]);
 
     try {
       const effectiveBranchId =
-        branchId ||
+        branchId || activeShift?.branchId ||
         (typeof window !== 'undefined' ? localStorage.getItem('pixelcraft_selected_branch') : null);
       const effectiveCashierId =
         cashierId ||
@@ -82,85 +86,27 @@ export function ModakaStockInModal({
         }
       }
 
-      // 1. If activeShift with entries is passed, use it directly
-      if (activeShift && activeShift.modakaEntries && activeShift.modakaEntries.length > 0) {
-        setResolvedShiftId(activeShift.id);
-        setItems(
-          sortSpecialStockItems(
-            activeShift.modakaEntries.map((e) => {
-              const bStock = stockMap.get(e.productId) || 0;
-              const open = Number(e.openingQty ?? 0);
-              return {
-                productId: e.productId,
-                productName: e.productName || 'Special Item',
-                productSku: e.productSku || '',
-                openingQty: open,
-                currentInQty: Number(e.inQty || 0),
-                appliedRate: Number(e.appliedRate || 250),
-                branchStock: bStock,
-              };
-            })
-          )
-        );
-        setIsLoading(false);
-        return;
+      if (!effectiveBranchId) throw new Error('Select a branch.');
+      let shiftId = activeShift?.id;
+      if (!shiftId && effectiveCashierId) {
+        const shift = await shiftsApi.getOrCreateActiveShift(effectiveBranchId, effectiveCashierId, cashierName || undefined);
+        if (shift.success) shiftId = shift.data?.id;
       }
-
-      // 2. If activeShift is missing, resolve or open shift via API
-      if (effectiveBranchId && effectiveCashierId) {
-        const shiftRes = await shiftsApi.getOrCreateActiveShift(
-          effectiveBranchId,
-          effectiveCashierId,
-          cashierName || undefined
-        );
-        if (shiftRes.success && shiftRes.data) {
-          setResolvedShiftId(shiftRes.data.id);
-          const entries = shiftRes.data.modakaEntries || [];
-          if (entries.length > 0) {
-            setItems(
-              sortSpecialStockItems(
-                entries.map((e) => {
-                  const bStock = stockMap.get(e.productId) || 0;
-                  const open = Number(e.openingQty || 0) === 0 ? bStock : Number(e.openingQty || 0);
-                  return {
-                    productId: e.productId,
-                    productName: e.productName || 'Special Item',
-                    productSku: e.productSku || '',
-                    openingQty: open,
-                    currentInQty: Number(e.inQty || 0),
-                    appliedRate: Number(e.appliedRate || 250),
-                    branchStock: bStock,
-                  };
-                })
-              )
-            );
-            setIsLoading(false);
-            return;
-          }
-        }
+      if (!shiftId) throw new Error('Open a shift first.');
+      const fresh = await shiftsApi.getShiftModakaEntries(shiftId, effectiveBranchId);
+      if (!fresh.success || !fresh.data?.length || fresh.data.some(e => e.branchId !== effectiveBranchId)) {
+        throw new Error('Could not verify the active shift.');
       }
-
-      // 3. Fallback to active Modaka configs directly from database
-      const configsRes = await shiftsApi.getModakaConfigs();
-      if (configsRes.success && configsRes.data) {
-        const activeConfigs = configsRes.data.filter((c) => c.isActive);
-        setItems(
-          sortSpecialStockItems(
-            activeConfigs.map((c) => {
-              const bStock = stockMap.get(c.productId) || 0;
-              return {
-                productId: c.productId,
-                productName: c.productName,
-                productSku: c.productSku || '',
-                openingQty: bStock,
-                currentInQty: 0,
-                appliedRate: c.customRate,
-                branchStock: bStock,
-              };
-            })
-          )
-        );
-      }
+      setResolvedShiftId(shiftId);
+      setItems(sortSpecialStockItems(fresh.data.map(e => ({
+        productId: e.productId,
+        productName: e.productName || 'Special Item',
+        productSku: e.productSku || '',
+        openingQty: Number(e.openingQty ?? 0),
+        currentInQty: Number(e.inQty ?? 0),
+        appliedRate: Number(e.appliedRate ?? 250),
+        branchStock: stockMap.get(e.productId) ?? 0,
+      }))));
     } catch (err: any) {
       console.warn('[ModakaStockInModal] load error:', err);
       setErrorMessage('Could not load special items. Please try again.');
@@ -209,25 +155,7 @@ export function ModakaStockInModal({
     setErrorMessage(null);
 
     try {
-      let targetShiftId = resolvedShiftId || activeShift?.id;
-
-      // Self-heal: If shiftId is still missing, resolve it now
-      if (!targetShiftId) {
-        const effectiveBranchId = branchId || (typeof window !== 'undefined' ? localStorage.getItem('pixelcraft_selected_branch') : null);
-        const effectiveCashierId = cashierId || (typeof window !== 'undefined' ? localStorage.getItem('pixelcraft_cashier_id') : null);
-
-        if (effectiveBranchId && effectiveCashierId) {
-          const shiftRes = await shiftsApi.getOrCreateActiveShift(
-            effectiveBranchId,
-            effectiveCashierId,
-            cashierName || undefined
-          );
-          if (shiftRes.success && shiftRes.data) {
-            targetShiftId = shiftRes.data.id;
-            setResolvedShiftId(targetShiftId);
-          }
-        }
-      }
+      const targetShiftId = resolvedShiftId;
 
       if (!targetShiftId) {
         setErrorMessage('Cannot save: Active branch or shift session not found. Please re-select branch.');
@@ -238,13 +166,15 @@ export function ModakaStockInModal({
       const updates = Object.entries(inQuantities)
         .map(([productId, qtyStr]) => ({
           productId,
+          previousUnits: items.find(item => item.productId === productId)?.currentInQty ?? -1,
           inQty: Math.max(0, parseInt(qtyStr, 10) || 0) * 25,
         }))
         .filter((u) => u.inQty > 0);
 
-      const res = await shiftsApi.recordModakaStockIn(targetShiftId, updates);
+      const res = await shiftsApi.recordModakaStockIn(targetShiftId, updates, branchId || activeShift?.branchId || localStorage.getItem('pixelcraft_selected_branch') || '');
 
       if (res.success) {
+        setSavingState(false);
         onSuccess();
         onClose();
       } else {
@@ -276,7 +206,7 @@ export function ModakaStockInModal({
                 </span>
               </div>
               <p className="text-[11px] sm:text-xs text-rose-100 font-medium">
-                Record incoming Special Stock received during shift
+                Enter new supplier packs once. Skip packs already received through a GRN.
               </p>
             </div>
           </div>
@@ -320,9 +250,9 @@ export function ModakaStockInModal({
                       <th className="py-2.5 px-2 text-center w-24 bg-slate-50 text-slate-700 font-bold">Branch Stock</th>
                       <th className="py-2.5 px-2 text-center w-24">Opening (A)</th>
                       <th className="py-2.5 px-3 text-center w-28 bg-rose-100/70 text-rose-950 font-black">
-                        Add In (B)
+                        Add packs (25 each)
                       </th>
-                      <th className="py-2.5 px-2 text-center w-24">Balance (C)</th>
+                      <th className="py-2.5 px-2 text-center w-24">Available before sales</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -341,7 +271,7 @@ export function ModakaStockInModal({
                             <p className="font-bold text-slate-900 text-xs">{item.productName}</p>
                             {item.currentInQty > 0 && (
                               <span className="text-[10px] text-amber-600 font-mono font-medium block">
-                                In today: {item.currentInQty}
+                                Received this shift: {item.currentInQty}
                               </span>
                             )}
                           </td>
@@ -393,7 +323,7 @@ export function ModakaStockInModal({
             </button>
             <button
               type="submit"
-              disabled={isSavingSpecialStockIn || totalInQty <= 0}
+              disabled={isLoading || !resolvedShiftId || isSavingSpecialStockIn || totalInQty <= 0}
               className="min-h-[44px] px-5 sm:px-6 py-2.5 rounded-xl bg-gradient-to-r from-rose-500 to-pink-600 hover:from-rose-600 hover:to-pink-700 text-white text-xs sm:text-sm font-bold shadow-md shadow-rose-500/25 flex items-center justify-center gap-2 active:scale-95 transition-all cursor-pointer disabled:opacity-50"
             >
               {isSavingSpecialStockIn ? (

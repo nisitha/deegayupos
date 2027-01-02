@@ -66,7 +66,7 @@ const MENU_SECTIONS: SidebarMenuSection[] = [
       { name: 'Catalog', href: '/dashboard/products', icon: Package },
       { name: 'Branch Inventory', href: '/dashboard/inventory', icon: Boxes },
       { name: 'Stock Transfers', href: '/dashboard/transfers', icon: ArrowLeftRight },
-      { name: 'Monthly Stocktake', href: '/dashboard/inventory/stocktake', icon: ClipboardCheck },
+      { name: 'Stock Count', href: '/dashboard/inventory/stocktake', icon: ClipboardCheck },
       { name: 'Expired Returns', href: '/dashboard/inventory/expired-returns', icon: Boxes },
       { name: 'Suppliers (94)', href: '/dashboard/suppliers', icon: Truck },
       { name: 'Purchases & GRN', href: '/dashboard/purchases', icon: ClipboardCheck },
@@ -230,7 +230,11 @@ export function PosSidebar() {
   // All financial pages (Overview, Alerts, Cash Reconciliation, Modaka Summary, Reports, etc.) are completely hidden.
   const sectionsToDisplay: SidebarMenuSection[] = React.useMemo(() => {
     if (isOwner) {
-      return MENU_SECTIONS;
+      if (user?.role === 'OWNER') return MENU_SECTIONS;
+      return MENU_SECTIONS.map((section) => ({
+        ...section,
+        items: section.items.filter((item) => item.href !== '/dashboard/inventory/stocktake'),
+      }));
     }
 
     const staffSections: SidebarMenuSection[] = [
@@ -260,7 +264,7 @@ export function PosSidebar() {
     ];
 
     return staffSections;
-  }, [isOwner, hasGrnAccess]);
+  }, [isOwner, user?.role, hasGrnAccess]);
 
   const allVisibleHrefs = React.useMemo(() => {
     return sectionsToDisplay.flatMap((s) => s.items.map((i) => i.href));

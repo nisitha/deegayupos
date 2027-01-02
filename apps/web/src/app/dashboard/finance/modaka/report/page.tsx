@@ -147,7 +147,7 @@ export default function SpecialStockSalesReportPage() {
       if (shiftIds.length > 0) {
         const { data: entries } = await supabase
           .from('shift_modaka_entries')
-          .select('shift_id, sold_qty, unit_rate, products(sku, name)')
+          .select('shift_id, sold_qty, total_amount, products(sku, name)')
           .in('shift_id', shiftIds);
         for (const e of entries || []) {
           const list = entriesByShift.get(e.shift_id) || [];
@@ -213,7 +213,7 @@ export default function SpecialStockSalesReportPage() {
           const sku = prod?.sku || 'SPECIAL';
           const name = prod?.name || sku;
           const qty = Number(e.sold_qty || 0);
-          const lineAmt = qty * Number(e.unit_rate || 0);
+          const lineAmt = Number(e.total_amount || 0);
           row.units += qty;
 
           const cur = dItems.get(sku) || { sku, name, qty: 0, amount: 0 };

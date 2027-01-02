@@ -79,13 +79,20 @@ export function SpecialBulkModal({
         const stockMap = new Map<string, number>();
 
         if (effectiveShiftId) {
+          const live = await shiftsApi.getLiveShiftPosSales(branchId || activeShift?.branchId || '', effectiveShiftId, activeShift?.startedAt);
+          if (!live.success || !live.data?.breakdown) {
+            if (isMounted) setItems([]);
+            return;
+          }
+          const packs = live.data.posBulkSpecialUnitsMap;
           const { data: smeData } = await supabase
             .from('shift_modaka_entries')
             .select('product_id, closing_qty, total_available_qty, sold_qty, opening_qty, in_qty')
             .eq('shift_id', effectiveShiftId);
 
           (smeData || []).forEach((row: any) => {
-            const closing = Number(row.closing_qty ?? (Number(row.opening_qty || 0) + Number(row.in_qty || 0) - Number(row.sold_qty || 0)));
+            const sold = Math.max(Number(row.sold_qty || 0), packs?.[row.product_id]?.units ?? 0);
+            const closing = Number(row.opening_qty || 0) + Number(row.in_qty || 0) - sold;
             stockMap.set(row.product_id, Math.max(0, closing));
           });
         }

@@ -1,5 +1,6 @@
 import axios, { AxiosError, AxiosInstance, AxiosRequestConfig, AxiosResponse } from 'axios';
 import { supabase } from './supabase';
+import { counterError, counterSale, drawerCash, expectedCash } from './shift-tally';
 import type {
   ApiResponse,
   HealthCheckResponse,
@@ -1280,6 +1281,7 @@ export const posApi = {
           for (let idx = 0; idx < insertedItems.length; idx++) {
             const si = insertedItems[idx]!;
             const orig = (data.items || [])[idx] as any;
+          if (orig?.isSpecialBulk || orig?.productName?.includes('25-Pack')) continue; // Counter packs use physical units.
             const stockSourceProductId = orig?.stockSourceProductId || si.product_id;
             const conversion = Number(orig?.stockConversionFactor || 1);
             const baseUnits = Number(si.quantity || 1) * (conversion > 0 ? conversion : 1);
@@ -1441,36 +1443,7 @@ export const posApi = {
             }
           }
 
-          // If item is Special Stock (25-Pack bulk item), sync active shift's shift_modaka_entries
-          if (shiftId && isBulk) {
-            try {
-              const { data: smeRow } = await supabase
-                .from('shift_modaka_entries')
-                .select('id, opening_qty, in_qty, total_available_qty, sold_qty, applied_rate')
-                .eq('shift_id', shiftId)
-                .eq('product_id', item.productId)
-                .maybeSingle();
-
-              if (smeRow) {
-                const currentSold = Number(smeRow.sold_qty) || 0;
-                const newSold = currentSold + qtyToDeduct;
-                const totalAvail = Number(smeRow.total_available_qty) || (Number(smeRow.opening_qty) + Number(smeRow.in_qty));
-                const newClosing = Math.max(0, totalAvail - newSold);
-                const rate = Number(smeRow.applied_rate) || 250;
-                await supabase
-                  .from('shift_modaka_entries')
-                  .update({
-                    sold_qty: newSold,
-                    closing_qty: newClosing,
-                    total_amount: newSold * rate,
-                    updated_at: new Date().toISOString(),
-                  })
-                  .eq('id', smeRow.id);
-              }
-            } catch (smeErr) {
-              console.warn('[posApi.checkout] Shift special stock sync note:', smeErr);
-            }
-          }
+          // The cashier declares total physical units at close, including POS packs.
         } catch (stockErr) {
           console.warn(`[posApi.checkout] Stock decrement warning for product ${item.productId} at warehouse ${targetWarehouseId}:`, stockErr);
         }
@@ -1616,12 +1589,13 @@ export const posApi = {
           const targetWarehouseId = resolveWarehouseId(saleData.branch_id);
           const { data: items } = await supabase
             .from('sale_items')
-            .select('product_id, quantity')
+            .select('product_id, product_name, quantity')
             .eq('sale_id', id);
 
           if (items && items.length > 0) {
             for (const item of items) {
               if (item.product_id && isValidUuid(item.product_id)) {
+                if (item.product_name?.includes('25-Pack')) continue; // Checkout skips stock deduction for counter packs.
                 try {
                   let targetProductId = item.product_id;
                   let qtyToRestore = Number(item.quantity || 1);
@@ -3757,6 +3731,7 @@ export interface EndShiftPayload {
     appliedRate: number;
   }[];
   posBulkSpecialSalesTotal?: number;
+  reviewedBulkUnits?: Record<string, number>;
 }
 
 export function getColomboDateStr(d: Date = new Date()): string {
@@ -3801,6 +3776,7 @@ export interface LiveShiftPosSalesData {
   bills: ShiftCashBillItem[];
   posBulkSpecialSalesTotal?: number;
   posBulkSpecialUnitsMap?: Record<string, { packs: number; units: number; amount: number }>;
+  breakdown?: { posCard: number; posQr: number; posCredit: number; posVoided: number; unlinked: string[] };
 }
 
 const modakaStockInInFlightShifts = new Set<string>();
@@ -3921,15 +3897,11 @@ export const shiftsApi = {
     }
   },
 
-  /**
-   * Daily 10:00 PM Auto-End Shift Engine:
-   * Invokes DB RPC `auto_close_overdue_shifts()` (with safe client-side fallback if RPC unavailable)
-   * to close any open shift where shift_date < today (Asia/Colombo) or (shift_date === today && time >= 22:00).
-   */
+  // Only the database can close the shift and counter stock atomically.
   runAutoCloseOverdueShifts: async (force = false): Promise<{ closedCount: number }> => {
     const now = Date.now();
     const g = globalThis as any;
-    if (!force && g.__pixelcraftAutoClosePromise) {
+    if (g.__pixelcraftAutoClosePromise) {
       return g.__pixelcraftAutoClosePromise;
     }
     if (!force && g.__pixelcraftLastAutoCloseAt && now - g.__pixelcraftLastAutoCloseAt < 15000) {
@@ -3940,195 +3912,12 @@ export const shiftsApi = {
       try {
         g.__pixelcraftLastAutoCloseAt = Date.now();
 
-        // 1. Primary path: PostgreSQL SECURITY DEFINER RPC
-        const { data: rpcData, error: rpcErr } = await supabase.rpc('auto_close_overdue_shifts');
-        if (!rpcErr && rpcData && typeof rpcData === 'object') {
-          return { closedCount: Number((rpcData as any).closed_count || 0) };
+        const { data, error } = await supabase.rpc('auto_close_overdue_shifts');
+        if (error) throw error;
+        if (data?.review_shift_ids?.length) {
+          console.warn('[shiftsApi] Overdue shifts awaiting review:', data.review_shift_ids);
         }
-
-        // 2. Fallback client-side sweep if RPC is unavailable
-        const todayColombo = getColomboDateStr(new Date());
-        const isPast10Pm = shiftsApi.isColomboPastAutoCloseTime();
-
-        const { data: openShifts, error: openErr } = await supabase
-          .from('cashier_shifts')
-          .select('*')
-          .eq('status', 'open');
-
-        if (openErr || !openShifts || openShifts.length === 0) {
-          return { closedCount: 0 };
-        }
-
-        const overdueShifts = openShifts.filter((s: any) => {
-          const sDate = String(s.shift_date || '').slice(0, 10);
-          if (!sDate) return false;
-          if (sDate < todayColombo) return true;
-          if (sDate === todayColombo && isPast10Pm) {
-            const cutoffMs = new Date(`${sDate}T22:00:00+05:30`).getTime();
-            const startedMs = s.started_at ? new Date(s.started_at).getTime() : 0;
-            return startedMs < cutoffMs;
-          }
-          return false;
-        });
-
-        if (overdueShifts.length === 0) {
-          return { closedCount: 0 };
-        }
-
-        let closedCount = 0;
-        const autoNote = '[AUTO-CLOSED AT 10:00 PM] Shift not manually ended before 10:00 PM. Expected drawer balance carried forward to next shift.';
-
-        for (const shift of overdueShifts) {
-          const shiftDateStr = String(shift.shift_date || todayColombo).slice(0, 10);
-          const endedAtIso = new Date(`${shiftDateStr}T22:00:00+05:30`).toISOString();
-
-          // Live POS sales linked to this shift
-          const { data: shiftSales } = await supabase
-            .from('sales')
-            .select('id, status, total_amount, paid_amount, sale_payments(payment_method, amount)')
-            .eq('shift_id', shift.id)
-            .is('deleted_at', null);
-
-          let posBills = 0;
-          let posVoided = 0;
-          let posCash = 0;
-          let posCard = 0;
-          let posQr = 0;
-          let posCredit = 0;
-          let posGross = 0;
-
-          (shiftSales || []).forEach((s: any) => {
-            if (String(s.status || '').toUpperCase() === 'VOIDED') {
-              posVoided += 1;
-              return;
-            }
-            const grandTotal = Math.round(Number(s.total_amount ?? s.paid_amount ?? 0) * 100) / 100;
-            posGross += grandTotal;
-            const payments = Array.isArray(s.sale_payments) ? s.sale_payments : [];
-            let billCash = 0;
-            if (payments.length === 0) {
-              billCash = grandTotal;
-            } else {
-              let cashSum = 0;
-              payments.forEach((p: any) => {
-                const pm = String(p.payment_method || '').toUpperCase();
-                const amt = Number(p.amount || 0);
-                if (pm === 'CASH') cashSum += amt;
-                else if (pm === 'CARD') posCard += amt;
-                else if (pm === 'QR_PAYMENT' || pm === 'LANKA_QR') posQr += amt;
-                else if (pm === 'STORE_CREDIT' || pm === 'CUSTOMER_CREDIT') posCredit += amt;
-                else cashSum += amt;
-              });
-              billCash = Math.min(Math.round(cashSum * 100) / 100, grandTotal);
-            }
-            posCash += billCash;
-            if (billCash > 0) posBills += 1;
-          });
-
-          // Finalize shift_modaka_entries & sync branch stock_levels
-          const { data: modakaEntries } = await supabase
-            .from('shift_modaka_entries')
-            .select('*')
-            .eq('shift_id', shift.id);
-
-          const { data: wh } = await supabase
-            .from('warehouses')
-            .select('id')
-            .eq('branch_id', shift.branch_id)
-            .limit(1)
-            .maybeSingle();
-
-          let modakaSoldQty = 0;
-          let modakaAmt = 0;
-
-          for (const e of modakaEntries || []) {
-            const openQ = Number(e.opening_qty || 0);
-            const inQ = Number(e.in_qty || 0);
-            const soldQ = Number(e.sold_qty || 0);
-            const availQ = openQ + inQ;
-            const closeQ = Math.max(0, availQ - soldQ);
-            const rate = Number(e.applied_rate || 0);
-            const amt = soldQ * rate;
-            modakaSoldQty += soldQ;
-            modakaAmt += amt;
-
-            await supabase
-              .from('shift_modaka_entries')
-              .update({
-                total_available_qty: availQ,
-                closing_qty: closeQ,
-                total_amount: amt,
-                updated_at: new Date().toISOString(),
-              })
-              .eq('id', e.id);
-
-            if (wh?.id) {
-              await supabase
-                .from('stock_levels')
-                .update({
-                  quantity_on_hand: closeQ,
-                  updated_at: new Date().toISOString(),
-                })
-                .eq('warehouse_id', wh.id)
-                .eq('product_id', e.product_id);
-            }
-          }
-
-          const openingFloat = Number(shift.opening_float || 0);
-          const totalCashAvail = Math.round((openingFloat + posCash + modakaAmt) * 100) / 100;
-          const expectedCash = Math.max(
-            0,
-            Math.round((totalCashAvail - Number(shift.goods_purchased_paid || 0) - Number(shift.other_expenses || 0)) * 100) / 100
-          );
-          const bankedAmt = Number(shift.banked_amount || 0);
-          const closingFloat = Math.max(0, Math.round((expectedCash - bankedAmt) * 100) / 100);
-          const existingNotes = String(shift.handover_notes || '').trim();
-          const newNotes = !existingNotes
-            ? autoNote
-            : existingNotes.includes('[AUTO-CLOSED AT 10:00 PM]')
-            ? existingNotes
-            : `${existingNotes}\n${autoNote}`;
-
-          const { error: updErr } = await supabase
-            .from('cashier_shifts')
-            .update({
-              status: 'closed',
-              ended_at: endedAtIso,
-              pos_total_bills: posBills,
-              pos_voided_bills: posVoided,
-              pos_cash_sales: posCash,
-              pos_card_sales: posCard,
-              pos_qr_sales: posQr,
-              pos_credit_sales: posCredit,
-              pos_gross_sales: posGross,
-              declared_shift_sale: posCash,
-              modaka_total_sold_qty: modakaSoldQty,
-              modaka_total_amount: modakaAmt,
-              total_cash_available: totalCashAvail,
-              expected_cash_before_bank: expectedCash,
-              banked_amount: bankedAmt,
-              closing_float: closingFloat,
-              closing_drawer_float: closingFloat,
-              expected_remaining_drawer_cash: closingFloat,
-              counted_remaining_drawer_cash: closingFloat,
-              counted_drawer_cash: expectedCash,
-              cash_variance: 0,
-              tally_status: 'balanced',
-              handover_notes: newNotes,
-              updated_at: new Date().toISOString(),
-            })
-            .eq('id', shift.id)
-            .eq('status', 'open');
-
-          if (!updErr) {
-            closedCount += 1;
-            try {
-              await branchAccessApi.expireShiftRequests(shift.id, shift.cashier_id, shift.branch_id);
-            } catch {}
-          }
-        }
-
-        return { closedCount };
+        return { closedCount: Number(data?.closed_count ?? 0) };
       } catch (err) {
         console.warn('[shiftsApi] runAutoCloseOverdueShifts warning:', err);
         return { closedCount: 0 };
@@ -4705,7 +4494,15 @@ export const shiftsApi = {
       });
 
       if (entriesToInsert.length > 0) {
-        await supabase.from('shift_modaka_entries').insert(entriesToInsert);
+        const { data: openings } = await supabase
+          .from('shift_modaka_entries')
+          .insert(entriesToInsert)
+          .select('product_id, opening_qty');
+        // Reflect approved physical counts applied by the opening trigger.
+        for (const row of openings ?? []) {
+          prevClosingMap.set(row.product_id, Number(row.opening_qty));
+          branchStockMap.set(row.product_id, Number(row.opening_qty));
+        }
       }
 
       const formattedEntries: ShiftModakaEntryDto[] = activeConfigs.map((cfg) => {
@@ -5069,8 +4866,8 @@ export const shiftsApi = {
 
   recordModakaStockIn: async (
     shiftId: string,
-    entries: { productId: string; inQty: number }[],
-    opts?: { isOwner?: boolean; user?: any }
+    entries: { productId: string; inQty: number; previousUnits: number }[],
+    branchId: string
   ): Promise<ApiResponse<boolean>> => {
     // In-flight concurrency lock to prevent duplicate submission
     if (modakaStockInInFlightShifts.has(shiftId)) {
@@ -5087,65 +4884,20 @@ export const shiftsApi = {
     modakaStockInInFlightShifts.add(shiftId);
 
     try {
-      // SECURITY LOCK: If shift is already closed, reject modifications unless caller is Owner
-      const { data: targetShift } = await supabase
-        .from('cashier_shifts')
-        .select('status')
-        .eq('id', shiftId)
-        .maybeSingle();
-
-      if (targetShift?.status === 'closed') {
-        let isOwnerCaller = Boolean(opts?.isOwner || shiftsApi.isOwnerUser(opts?.user));
-        if (!isOwnerCaller) {
-          try {
-            const { data: { user: authUser } } = await supabase.auth.getUser();
-            if (authUser && shiftsApi.isOwnerUser(authUser)) {
-              isOwnerCaller = true;
-            }
-          } catch { }
-        }
-        if (!isOwnerCaller) {
-          return {
-            success: false,
-            data: false,
-            error: {
-              code: 'SHIFT_LOCKED',
-              message: 'This shift has already been closed and locked. Only the Owner can modify closed shift records.',
-              statusCode: 403,
-            },
-          };
-        }
+      if (!branchId || !entries.length || new Set(entries.map(e => e.productId)).size !== entries.length ||
+          entries.some(e => !e.productId || !Number.isSafeInteger(e.inQty) || e.inQty <= 0 ||
+            e.inQty % 25 !== 0 || !Number.isSafeInteger(e.previousUnits) || e.previousUnits < 0)) {
+        throw new Error('Check branch and whole pack quantities before saving.');
       }
-
-      for (const e of entries) {
-        if (Number(e.inQty) <= 0) continue;
-        const { data: current } = await supabase
-          .from('shift_modaka_entries')
-          .select('opening_qty, in_qty, sold_qty, applied_rate')
-          .eq('shift_id', shiftId)
-          .eq('product_id', e.productId)
-          .maybeSingle();
-
-        const open = Number(current?.opening_qty || 0);
-        const newIn = Number(current?.in_qty || 0) + Number(e.inQty || 0);
-        const totalAvail = open + newIn;
-        const sold = Number(current?.sold_qty || 0);
-        const closing = totalAvail - sold;
-        const rate = Number(current?.applied_rate || 250);
-        const amt = sold * rate;
-
-        await supabase
-          .from('shift_modaka_entries')
-          .update({
-            in_qty: newIn,
-            total_available_qty: totalAvail,
-            closing_qty: closing,
-            total_amount: amt,
-            updated_at: new Date().toISOString(),
-          })
-          .eq('shift_id', shiftId)
-          .eq('product_id', e.productId);
-      }
+      const { data, error } = await supabase.rpc('receive_special_packs', {
+        p_shift_id: shiftId,
+        p_branch_id: branchId,
+        p_items: entries.map(e => ({
+          product_id: e.productId, packs: e.inQty / 25, previous_units: e.previousUnits,
+        })),
+      });
+      if (error) throw error;
+      if (data !== entries.length && !data?.training_sandbox) throw new Error('Reload and verify received stock.');
       return { success: true, data: true };
     } catch (err: any) {
       return { success: false, data: false, error: { code: 'UPDATE_ERROR', message: err.message, statusCode: 500 } };
@@ -5248,117 +5000,44 @@ export const shiftsApi = {
       const shiftNumber = shiftRow?.shift_number || 1;
       const shiftStartedAt = shiftRow?.started_at;
 
-      // 1. Fetch live sales for this shift window using epoch timestamps (UTC/+05:30 agnostic)
-      const shiftOpenEpoch = shiftStartedAt && !isNaN(Date.parse(shiftStartedAt))
-        ? Date.parse(shiftStartedAt)
-        : Date.now() - 86400000;
-      const fetchStartEpoch = shiftOpenEpoch - 120000;
-      const fetchStartIso = new Date(fetchStartEpoch).toISOString();
-
-      let salesQuery = supabase
-        .from('sales')
-        .select('id, invoice_number, total_amount, paid_amount, status, sold_at, created_at, shift_id, branch_id, legacy_sale_id, sale_payments(payment_method, amount)');
-
-      if (payload.branchId) {
-        salesQuery = salesQuery.eq('branch_id', payload.branchId);
+      if (!shiftRow || shiftRow.branch_id !== payload.branchId) throw new Error('Reload the correct branch shift.');
+      const live = await shiftsApi.getLiveShiftPosSales(payload.branchId, payload.shiftId, shiftStartedAt);
+      if (!live.success || !live.data?.breakdown) throw new Error('Cannot verify POS sales. Retry before closing.');
+      const { posBills, posGrossSales: posGross, posCashSales: posCash, breakdown } = live.data;
+      const { posCard, posQr, posCredit, posVoided, unlinked } = breakdown;
+      const bulk = live.data.posBulkSpecialUnitsMap ?? {};
+      const reviewed = payload.reviewedBulkUnits ?? {};
+      if (posCash !== payload.declaredShiftSale ||
+          [...Object.keys(bulk), ...Object.keys(reviewed)].some(id => (bulk[id]?.units ?? 0) !== (reviewed[id] ?? 0))) {
+        throw new Error('POS sales changed. Refresh the shift and check the drawer before closing.');
       }
 
-      salesQuery = salesQuery.is('legacy_sale_id', null).not('invoice_number', 'ilike', 'LEG-SALE-%');
-
-      if (payload.shiftId) {
-        salesQuery = salesQuery.or(`shift_id.eq.${payload.shiftId},created_at.gte.${fetchStartIso},sold_at.gte.${fetchStartIso}`);
-      } else {
-        salesQuery = salesQuery.or(`created_at.gte.${fetchStartIso},sold_at.gte.${fetchStartIso}`);
+      const ids = new Set(payload.modakaEntries.map(row => row.productId));
+      if (ids.size !== payload.modakaEntries.length || Object.keys(bulk).some(id => !ids.has(id))) {
+        throw new Error('Missing or duplicate special stock item. Reload the shift.');
+      }
+      for (const item of payload.modakaEntries) {
+        const issue = counterError(item.soldQty, bulk[item.productId]?.units ?? 0, item.openingQty + item.inQty);
+        if (issue) throw new Error(issue);
+      }
+      const { data: stored, error: entryError } = await supabase.from('shift_modaka_entries')
+        .select('product_id, opening_qty, in_qty').eq('shift_id', payload.shiftId).eq('branch_id', payload.branchId);
+      if (entryError || !stored || stored.length !== ids.size || stored.some(e => !ids.has(e.product_id))) {
+        throw new Error('Cannot verify all counter items. Reload the shift.');
+      }
+      for (const entry of stored) {
+        const row = payload.modakaEntries.find(r => r.productId === entry.product_id)!;
+        if (row.openingQty !== Number(entry.opening_qty) || row.inQty !== Number(entry.in_qty)) {
+          throw new Error('Stock has changed. Reload the shift and verify the received packs.');
+        }
+      }
+      if (unlinked.length) {
+        const { error } = await supabase.from('sales').update({ shift_id: payload.shiftId })
+          .in('id', unlinked).is('shift_id', null).eq('branch_id', payload.branchId);
+        if (error) throw error;
       }
 
-      const { data: shiftSales } = await salesQuery;
-
-      let posBills = 0;
-      let posVoided = 0;
-      let posGross = 0;
-      let posCash = 0;
-      let posCard = 0;
-      let posQr = 0;
-      let posCredit = 0;
-
-      const unlinkedSalesToTag: string[] = [];
-      const nowEpoch = Date.now();
-
-      (shiftSales || []).forEach((s: any) => {
-        const inv = String(s.invoice_number || '');
-        if (inv.startsWith('LEG-SALE-') || s.legacy_sale_id) return;
-
-        const st = String(s.status || '').toUpperCase();
-        if (st === 'VOIDED' || st === 'VOID') {
-          posVoided += 1;
-          return;
-        }
-        if (['CANCELLED', 'CANCELED', 'REFUNDED'].includes(st)) return;
-
-        // Shift matching check using exact epoch milliseconds (UTC / Asia/Colombo agnostic)
-        let belongs = false;
-        if (payload.shiftId && s.shift_id === payload.shiftId) {
-          belongs = true;
-        } else if (!s.shift_id) {
-          const saleTimeStr = s.sold_at || s.created_at;
-          const saleEpoch = saleTimeStr ? Date.parse(saleTimeStr) : NaN;
-          if (!isNaN(saleEpoch)) {
-            const minTime = shiftOpenEpoch - 60000;
-            const maxTime = nowEpoch + 300000;
-            if (saleEpoch >= minTime && saleEpoch <= maxTime) {
-              belongs = true;
-              unlinkedSalesToTag.push(s.id);
-            }
-          }
-        }
-
-        if (!belongs) return;
-
-        const grandTotal = Math.round(Number(s.total_amount ?? s.paid_amount ?? 0) * 100) / 100;
-        posGross += grandTotal;
-
-        const payments = Array.isArray(s.sale_payments) ? s.sale_payments : [];
-        let billCashPortion = 0;
-        let billHasCash = false;
-
-        if (payments.length === 0) {
-          billCashPortion = grandTotal;
-          billHasCash = true;
-          posCash += grandTotal;
-        } else {
-          let cashSum = 0;
-          payments.forEach((p: any) => {
-            const pm = String(p.payment_method || '').toUpperCase();
-            const amt = Number(p.amount || 0);
-            if (pm === 'CASH') {
-              cashSum += amt;
-              billHasCash = true;
-            } else if (pm === 'CARD') {
-              posCard += amt;
-            } else if (pm === 'QR_PAYMENT' || pm === 'LANKA_QR') {
-              posQr += amt;
-            } else if (pm === 'STORE_CREDIT' || pm === 'CUSTOMER_CREDIT') {
-              posCredit += amt;
-            } else {
-              cashSum += amt;
-              billHasCash = true;
-            }
-          });
-          billCashPortion = Math.min(Math.round(cashSum * 100) / 100, grandTotal);
-          posCash += billCashPortion;
-        }
-
-        if (billHasCash && billCashPortion > 0) {
-          posBills += 1;
-        }
-      });
-
-      // Retroactively link any completed sales that occurred in this shift window
-      if (unlinkedSalesToTag.length > 0 && payload.shiftId) {
-        await supabase.from('sales').update({ shift_id: payload.shiftId }).in('id', unlinkedSalesToTag);
-      }
-
-      // 2. Modaka calculations
+      const counterRows = [];
       let modakaTotalSoldQty = 0;
       let modakaTotalAmount = 0;
 
@@ -5369,71 +5048,47 @@ export const shiftsApi = {
         const sold = Number(item.soldQty || 0);
         const closing = totalAvail - sold;
         const rate = Number(item.appliedRate || 0);
-        const amt = sold * rate;
+        const amt = counterSale(sold, bulk[item.productId]?.units ?? 0, rate).amount;
 
         modakaTotalSoldQty += sold;
         modakaTotalAmount += amt;
 
-        const { error: smeErr } = await supabase
-          .from('shift_modaka_entries')
-          .upsert({
-            shift_id: payload.shiftId,
-            branch_id: payload.branchId,
-            product_id: item.productId,
-            opening_qty: open,
-            in_qty: inQ,
-            total_available_qty: totalAvail,
-            sold_qty: sold,
-            closing_qty: closing,
-            applied_rate: rate,
-            total_amount: amt,
-            updated_at: new Date().toISOString(),
-          }, { onConflict: 'shift_id,product_id' });
-
-        if (smeErr) {
-          console.error('[shiftsApi] shift_modaka_entries upsert error:', smeErr);
-          throw new Error(`Failed to save Special Stock entry for item: ${smeErr.message}`);
-        }
+        counterRows.push({
+          tenant_id: shiftRow.tenant_id,
+          shift_id: payload.shiftId,
+          branch_id: payload.branchId,
+          product_id: item.productId,
+          opening_qty: open,
+          in_qty: inQ,
+          total_available_qty: totalAvail,
+          sold_qty: sold,
+          closing_qty: closing,
+          applied_rate: rate,
+          total_amount: amt,
+          updated_at: new Date().toISOString(),
+        });
       }
 
-      // Sync branch warehouse public.stock_levels for Special Stock items
-      try {
-        const { data: branchWh } = await supabase
-          .from('warehouses')
-          .select('id')
-          .eq('branch_id', payload.branchId)
-          .limit(1)
-          .maybeSingle();
+      if (counterRows.length) {
+        const { data: wh, error: whError } = await supabase.from('warehouses').select('id')
+          .eq('branch_id', payload.branchId).eq('is_active', true).single();
+        if (whError || !wh) throw new Error('Cannot identify the active branch warehouse.');
+        const { error: entryWriteError } = await supabase.from('shift_modaka_entries')
+          .upsert(counterRows, { onConflict: 'shift_id,product_id' });
+        if (entryWriteError) throw entryWriteError;
 
-        if (branchWh?.id && Array.isArray(payload.modakaEntries) && payload.modakaEntries.length > 0) {
-          for (const item of payload.modakaEntries) {
-            if (!item.productId) continue;
-            const open = Number(item.openingQty || 0);
-            const inQ = Number(item.inQty || 0);
-            const sold = Number(item.soldQty || 0);
-            const closing = open + inQ - sold;
-            await supabase
-              .from('stock_levels')
-              .update({
-                quantity_on_hand: closing,
-                updated_at: new Date().toISOString(),
-              })
-              .eq('warehouse_id', branchWh.id)
-              .eq('product_id', item.productId);
-          }
-        }
-      } catch (stockSyncErr) {
-        console.warn('[shiftsApi] Special stock_levels sync error:', stockSyncErr);
+        // Absolute counts make retries safe and include each physical pack exactly once.
+        const { error: stockError } = await supabase.from('stock_levels').upsert(
+          counterRows.map(row => ({
+            tenant_id: row.tenant_id, branch_id: row.branch_id, warehouse_id: wh.id,
+            product_id: row.product_id, quantity_on_hand: row.closing_qty, updated_at: row.updated_at,
+          })), { onConflict: 'warehouse_id,product_id' });
+        if (stockError) throw stockError;
       }
 
       // 3. Exact Shift Cash Tally Math & Financial Adjustments
       const openingFloat = Number(payload.openingFloat || 0);
-      const systemPosCashSales = Number(
-        payload.declaredShiftSale !== undefined && payload.declaredShiftSale >= 0
-          ? payload.declaredShiftSale
-          : posCash
-      );
-      // Additive cash inflow: openingFloat + systemPosCashSales + modakaTotalAmount (matches f34ace9 & shift-end-modal.tsx)
+      const systemPosCashSales = posCash;
       const totalCashInflow = Math.round((openingFloat + systemPosCashSales + modakaTotalAmount) * 100) / 100;
 
       const goodsPurchasedPaid = Number(payload.goodsPurchasedPaid || 0);
@@ -5457,7 +5112,7 @@ export const shiftsApi = {
         : Math.max(0, Math.round((totalDrawerCashCounted - bankedAmount) * 100) / 100);
 
       // Expected Cash before Bank Deposit = Total Inflow - Goods Paid - Expenses
-      const expectedCashBeforeBank = Math.round((totalCashInflow - goodsPurchasedPaid - otherExpenses) * 100) / 100;
+      const expectedCashBeforeBank = expectedCash(totalCashInflow, goodsPurchasedPaid, otherExpenses);
 
       // Expected Remaining Drawer Cash after Bank Deposit
       const expectedRemainingDrawerCash = Math.round((expectedCashBeforeBank - bankedAmount) * 100) / 100;
@@ -5667,74 +5322,6 @@ export const shiftsApi = {
     opts?: { isOwner?: boolean; user?: any }
   ): Promise<ApiResponse<CashierShiftDto>> => {
     return shiftsApi.closeShiftHandover(payload, opts);
-  },
-
-  saveShiftModakaEntries: async (
-    shiftId: string,
-    branchId: string,
-    entries: Array<{
-      productId: string;
-      openingQty?: number;
-      inQty?: number;
-      soldQty?: number;
-      appliedRate?: number;
-    }>
-  ): Promise<ApiResponse<boolean>> => {
-    try {
-      if (!isValidUuid(shiftId) || !isValidUuid(branchId)) {
-        return { success: false, data: false, error: { code: 'INVALID_ID', message: 'Valid shift and branch IDs required', statusCode: 400 } };
-      }
-
-      const { data: wh } = await supabase
-        .from('warehouses')
-        .select('id')
-        .eq('branch_id', branchId)
-        .limit(1)
-        .maybeSingle();
-
-      for (const e of entries) {
-        if (!e.productId) continue;
-        const open = Number(e.openingQty || 0);
-        const inQ = Number(e.inQty || 0);
-        const totalAvail = open + inQ;
-        const sold = Number(e.soldQty || 0);
-        const closing = totalAvail - sold;
-        const rate = Number(e.appliedRate || 250);
-        const amt = sold * rate;
-
-        await supabase
-          .from('shift_modaka_entries')
-          .upsert({
-            shift_id: shiftId,
-            branch_id: branchId,
-            product_id: e.productId,
-            opening_qty: open,
-            in_qty: inQ,
-            total_available_qty: totalAvail,
-            sold_qty: sold,
-            closing_qty: closing,
-            applied_rate: rate,
-            total_amount: amt,
-            updated_at: new Date().toISOString(),
-          }, { onConflict: 'shift_id,product_id' });
-
-        if (wh?.id) {
-          await supabase
-            .from('stock_levels')
-            .update({
-              quantity_on_hand: closing,
-              updated_at: new Date().toISOString(),
-            })
-            .eq('warehouse_id', wh.id)
-            .eq('product_id', e.productId);
-        }
-      }
-
-      return { success: true, data: true };
-    } catch (err: any) {
-      console.error('[shiftsApi] saveShiftModakaEntries fatal:', err);
-      return { success: false, data: false, error: { code: 'SAVE_ERROR', message: err.message, statusCode: 500 } };
-    }
   },
 
   getShiftLedgers: async (params?: {
@@ -6006,11 +5593,12 @@ export const shiftsApi = {
 
       let query = supabase
         .from('sales')
-        .select('id, invoice_number, total_amount, paid_amount, status, sold_at, created_at, shift_id, branch_id, cashier_id, cashier_name, legacy_sale_id, sale_payments(payment_method, amount, status)')
+        .select('id, invoice_number, total_amount, paid_amount, status, sold_at, created_at, shift_id, branch_id, cashier_id, cashier_name, legacy_sale_id, sale_items(product_id, product_name, quantity, unit_price, subtotal), sale_payments(payment_method, amount, status)')
         .eq('branch_id', branchId)
+        .is('deleted_at', null)
         .is('legacy_sale_id', null)
         .not('invoice_number', 'ilike', 'LEG-SALE-%')
-        .order('sold_at', { ascending: false });
+        .order('sold_at', { ascending: true }).order('id');
 
       if (shiftId) {
         query = query.or(`shift_id.eq.${shiftId},created_at.gte.${fetchStartIso},sold_at.gte.${fetchStartIso}`);
@@ -6018,10 +5606,17 @@ export const shiftsApi = {
         query = query.or(`created_at.gte.${fetchStartIso},sold_at.gte.${fetchStartIso}`);
       }
 
-      const { data: sales, error } = await query;
-      if (error) {
-        console.warn('[shiftsApi] getLiveShiftPosSales query error:', error.message);
+      const sales: any[] = [];
+      const pageSize = 250;
+      for (;;) {
+        const { data: page, error } = await query.range(sales.length, sales.length + pageSize - 1);
+        if (error || !page) throw error ?? new Error('Cannot verify shift sales.');
+        sales.push(...page);
+        if (page.length < pageSize) break;
       }
+      sales.reverse();
+      const breakdown = { posCard: 0, posQr: 0, posCredit: 0, posVoided: 0, unlinked: [] as string[] };
+      const shiftSaleItems: any[] = [];
 
       let posBills = 0;
       let posGrossSales = 0;
@@ -6033,7 +5628,7 @@ export const shiftsApi = {
         if (inv.startsWith('LEG-SALE-') || s.legacy_sale_id) return;
 
         const st = String(s.status || '').toUpperCase();
-        if (['VOID', 'VOIDED', 'CANCELLED', 'CANCELED', 'REFUNDED'].includes(st)) return;
+
 
         // Shift matching check using exact epoch milliseconds (UTC / Asia/Colombo agnostic)
         let belongsToShift = false;
@@ -6053,34 +5648,22 @@ export const shiftsApi = {
         }
 
         if (!belongsToShift) return;
+        if (st === 'VOIDED' || st === 'VOID') breakdown.posVoided++;
+        if (st !== 'COMPLETED') return;
+        if (!s.shift_id) breakdown.unlinked.push(s.id);
+        if (!Array.isArray(s.sale_items) || !s.sale_items.length) throw new Error('Missing sale items.');
+        for (const item of s.sale_items) shiftSaleItems.push({ ...item, sale_id: s.id });
 
         const grandTotal = Math.round(Number(s.total_amount ?? s.paid_amount ?? 0) * 100) / 100;
-        let billCashPortion = 0;
-        let billHasCash = false;
-
         const payments = Array.isArray(s.sale_payments) ? s.sale_payments : [];
-
-        if (payments.length === 0) {
-          billCashPortion = grandTotal;
-          billHasCash = true;
-        } else {
-          let cashSum = 0;
-          payments.forEach((p: any) => {
-            const pm = String(p.payment_method || '').toUpperCase();
-            if (pm === 'CASH') {
-              cashSum += Number(p.amount || 0);
-              billHasCash = true;
-            }
-          });
-
-          if (payments.length === 1 && billHasCash) {
-            billCashPortion = grandTotal;
-          } else if (billHasCash) {
-            billCashPortion = Math.min(Math.round(cashSum * 100) / 100, grandTotal);
-          }
+        const billCashPortion = drawerCash(grandTotal, payments);
+        for (const p of payments) {
+          if (p.status && p.status !== 'SUCCESS') continue;
+          if (p.payment_method === 'CARD') breakdown.posCard += Number(p.amount);
+          if (p.payment_method === 'QR_PAYMENT') breakdown.posQr += Number(p.amount);
+          if (['STORE_CREDIT', 'CUSTOMER_CREDIT'].includes(p.payment_method)) breakdown.posCredit += Number(p.amount);
         }
-
-        if (billHasCash && billCashPortion > 0) {
+        if (billCashPortion > 0) {
           posBills += 1;
           posCashSales += billCashPortion;
           const isOwnerBill =
@@ -6110,47 +5693,38 @@ export const shiftsApi = {
       let posBulkSpecialSalesTotal = 0;
       const posBulkSpecialUnitsMap: Record<string, { packs: number; units: number; amount: number }> = {};
 
-      const matchingSaleIds = bills.map((b) => b.id);
-      if (matchingSaleIds.length > 0) {
-        try {
-          const { data: shiftSaleItems } = await supabase
-            .from('sale_items')
-            .select('sale_id, product_id, product_name, quantity, unit_price, subtotal')
-            .in('sale_id', matchingSaleIds);
-
-          const billNetCashById = new Map<string, number>();
-          const billSumSubtotalsById = new Map<string, number>();
-          for (const b of bills as any[]) {
-            billNetCashById.set(b.id, Math.max(0, Number(b.cashAmount ?? b.netCash ?? 0)));
-          }
-          for (const item of shiftSaleItems || []) {
-            const lineAmt = Number((item as any).subtotal ?? (Number((item as any).quantity || 0) * Number((item as any).unit_price || 0)));
-            billSumSubtotalsById.set((item as any).sale_id, (billSumSubtotalsById.get((item as any).sale_id) || 0) + lineAmt);
-          }
-
-          (shiftSaleItems || []).forEach((item: any) => {
-            const pName = String(item.product_name || '');
-            const isBulk = pName.includes('(25-Pack Bulk)') || pName.includes('25-Pack');
-            if (isBulk && item.product_id) {
-              const packs = Number(item.quantity || 1);
-              const units = packs * 25;
-              const rawAmt = Number(item.subtotal ?? (packs * Number(item.unit_price || 0)));
-              const sumSub = billSumSubtotalsById.get(item.sale_id) || 0;
-              const billCash = billNetCashById.get(item.sale_id) || 0;
-              const netCashAmt = sumSub > 0 && billCash > 0 ? rawAmt * Math.min(1, billCash / sumSub) : 0;
-
-              posBulkSpecialSalesTotal += netCashAmt;
-              const prevEntry = posBulkSpecialUnitsMap[item.product_id] || { packs: 0, units: 0, amount: 0 };
-              posBulkSpecialUnitsMap[item.product_id] = {
-                packs: prevEntry.packs + packs,
-                units: prevEntry.units + units,
-                amount: prevEntry.amount + netCashAmt,
-              };
-            }
-          });
-        } catch (itemErr) {
-          console.warn('[shiftsApi] getLiveShiftPosSales sale_items query error:', itemErr);
+      if (shiftSaleItems.length) {
+        const billNetCashById = new Map<string, number>();
+        const billSumSubtotalsById = new Map<string, number>();
+        for (const b of bills as any[]) {
+          billNetCashById.set(b.id, Math.max(0, Number(b.cashAmount ?? b.netCash ?? 0)));
         }
+        for (const item of shiftSaleItems || []) {
+          const lineAmt = Number((item as any).subtotal ?? (Number((item as any).quantity || 0) * Number((item as any).unit_price || 0)));
+          billSumSubtotalsById.set((item as any).sale_id, (billSumSubtotalsById.get((item as any).sale_id) || 0) + lineAmt);
+        }
+
+        (shiftSaleItems || []).forEach((item: any) => {
+          const pName = String(item.product_name || '');
+          const isBulk = pName.includes('(25-Pack Bulk)') || pName.includes('25-Pack');
+          if (isBulk && item.product_id) {
+            const packs = Number(item.quantity || 1);
+            const units = packs * 25;
+            const rawAmt = Number(item.subtotal ?? (packs * Number(item.unit_price || 0)));
+            const sumSub = billSumSubtotalsById.get(item.sale_id) || 0;
+            const billCash = billNetCashById.get(item.sale_id) || 0;
+            const netCashAmt = sumSub > 0 && billCash > 0 ? rawAmt * Math.min(1, billCash / sumSub) : 0;
+
+            posBulkSpecialSalesTotal += netCashAmt;
+            const prevEntry = posBulkSpecialUnitsMap[item.product_id] || { packs: 0, units: 0, amount: 0 };
+            posBulkSpecialUnitsMap[item.product_id] = {
+              packs: prevEntry.packs + packs,
+              units: prevEntry.units + units,
+              amount: prevEntry.amount + netCashAmt,
+            };
+          }
+        });
+
       }
 
       return {
@@ -6162,6 +5736,7 @@ export const shiftsApi = {
           bills,
           posBulkSpecialSalesTotal: Math.round(posBulkSpecialSalesTotal * 100) / 100,
           posBulkSpecialUnitsMap,
+          breakdown,
         },
       };
     } catch (err: any) {
@@ -6182,8 +5757,9 @@ export const shiftsApi = {
 
       let query = supabase
         .from('goods_received_notes')
-        .select('id, grn_number, supplier_invoice_no, total_cost, payment_method, shift_id, created_at, received_date, suppliers(id, name)')
+        .select('id, grn_number, supplier_invoice_no, total_cost, return_credit_applied, payment_method, shift_id, created_at, received_date, suppliers(id, name)')
         .eq('branch_id', branchId)
+        .is('deleted_at', null)
         .eq('payment_method', 'CASH');
 
       if (shiftId && startedAt) {
@@ -6202,7 +5778,7 @@ export const shiftsApi = {
         grnNumber: g.grn_number || 'GRN',
         supplierInvoiceNo: g.supplier_invoice_no || undefined,
         supplierName: g.suppliers?.name || 'Ayurvedic Supplier',
-        totalCost: Number(g.total_cost || 0),
+        totalCost: Math.max(0, Number(g.total_cost || 0) - Number(g.return_credit_applied || 0)),
         createdAt: g.created_at || g.received_date,
         shiftId: g.shift_id,
       }));
